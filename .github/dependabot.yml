@@ -51,6 +51,12 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # TypeScript 7 (native port) is held back: svelte-check 4.x only accepts
+    # typescript ^5 || ^6 as peer, so `npm ci` fails with ERESOLVE (ui job, release-repro).
+    # Remove this once svelte-check supports TypeScript 7.
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "chore(ui-deps)"
     groups:
