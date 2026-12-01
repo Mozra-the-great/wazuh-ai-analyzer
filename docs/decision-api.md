@@ -163,6 +163,18 @@ batch as before (and the batch is retried as a whole).
 An answer that hit `maxOutputTokens` (`finishReason=MAX_TOKENS`) is not a block: it stays a
 `bad_response` with the text `Gemini: Antwort abgeschnitten (finishReason=MAX_TOKENS)`.
 
+## Rules the `llm` answer leaves out (#97)
+
+The model can leave a rule of Wazuh level 12 or higher out of its answer entirely: no finding
+names it, so neither the severity check nor any counter sees it. `llm` mode now lists the rule ids
+of such groups (a finding that names a rule covers it, whatever its severity: a too low rating is
+`suspicious_downgrades`). They are counted in `runtime.uncovered_high_level`, logged as a warning
+and named in the batch summary (`Achtung: Wazuh-Level 12 oder höher, aber vom Modell nicht bewertet
+(kein Finding nennt sie): Regel ...`). No finding is invented: a synthetic finding would change the
+finding counters that external alerting reads. A finding that lists no `rule_ids` covers nothing, so
+the note can appear for a rule the model did describe in prose; the log line and the counter are
+for a human to look at the batch.
+
 ## Notes for operators and rollback
 
 - Findings beyond `FINDINGS_MAX` (50) in one batch are counted in the summary; a group with

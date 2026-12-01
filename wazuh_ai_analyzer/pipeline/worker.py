@@ -248,6 +248,8 @@ class Pipeline:
             result = self._calibrate(result, groups, batch_id, source)
             if result.suspicious_downgrades:
                 self.counters.inc("suspicious_downgrades", result.suspicious_downgrades)
+            if result.uncovered_high_level:
+                self.counters.inc("uncovered_high_level", result.uncovered_high_level)
             if result.safety_blocked:
                 self.counters.inc("safety_blocked", result.safety_blocked)
             log.info(
