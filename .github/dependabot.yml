@@ -9,7 +9,7 @@ version: 2
 # needs its own cooldown entry.
 #
 # Dependabot cannot read repository secrets, so the Claude jobs skip its PRs
-# (`github.actor != 'dependabot[bot]'`). Merge its PRs only after `pytest (3.10)`,
+# (`github.actor != 'dependabot[bot]'`). Merge its PRs only after `pytest (3.11)`,
 # `pytest (3.12)`, `mypy` and `lint` ran on them. The pip group also covers
 # requirements-lint.txt and requirements-test.txt (same pip-compile scheme).
 #
