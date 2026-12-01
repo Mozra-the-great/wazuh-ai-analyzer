@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import requests
+import urllib3.exceptions as urllib3_errors
 
 MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
 CONNECT_TIMEOUT: Final = 10.0
@@ -89,6 +90,23 @@ def _declared_length(headers: Any) -> int | None:
         return None
 
 
+def _as_requests_error(exc: urllib3_errors.HTTPError) -> requests.RequestException:
+    """The `requests` exception that `iter_content` would have raised for `exc`.
+
+    Reading with `read1` bypasses that translation, and the backends class `requests.Timeout`
+    and `requests.ConnectionError` as `transient` (a retry), everything else as a broken answer.
+    """
+    if isinstance(exc, urllib3_errors.ReadTimeoutError):
+        return requests.ReadTimeout(exc)
+    if isinstance(exc, urllib3_errors.ProtocolError):
+        return requests.exceptions.ChunkedEncodingError(exc)
+    if isinstance(exc, urllib3_errors.DecodeError):
+        return requests.exceptions.ContentDecodingError(exc)
+    if isinstance(exc, urllib3_errors.SSLError):
+        return requests.exceptions.SSLError(exc)
+    return requests.ConnectionError(exc)
+
+
 def read_limited(
     resp: requests.Response,
     *,
@@ -108,7 +126,10 @@ def read_limited(
     while True:
         # `read1`, not `iter_content`: it returns what has arrived instead of waiting for
         # a full chunk, so a peer that sends a byte at a time is checked at every byte.
-        chunk: bytes = resp.raw.read1(CHUNK_BYTES, decode_content=True)
+        try:
+            chunk: bytes = resp.raw.read1(CHUNK_BYTES, decode_content=True)
+        except urllib3_errors.HTTPError as exc:
+            raise _as_requests_error(exc) from exc
         if not chunk:
             break
         total += len(chunk)

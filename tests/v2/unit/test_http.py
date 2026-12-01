@@ -10,10 +10,11 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import requests
+import urllib3.exceptions as urllib3_errors
 
 import wazuh_ai_analyzer.analysis.decision as decision_module
 import wazuh_ai_analyzer.analysis.llm as llm_module
@@ -272,3 +273,78 @@ def test_the_backends_get_the_configured_proxy(monkeypatch: pytest.MonkeyPatch) 
     plain = load_config({"GEMINI_API_KEY": KEY})
     GeminiLlmBackend.from_config(plain.gemini)
     assert seen == ["http://proxy.example:3128", "http://proxy.example:3128", None]
+
+
+# ── network errors while the body is read stay retryable (#97) ────────────────
+
+
+def test_a_connection_that_closes_in_the_middle_of_the_body_is_a_network_error(
+    serve: Callable[[Handler], Server],
+) -> None:
+    def short(h: http.server.BaseHTTPRequestHandler) -> None:
+        h.send_response(200)
+        h.send_header("Content-Length", "1000")
+        h.end_headers()
+        h.wfile.write(b"0123456789")
+        h.wfile.flush()
+        h.close_connection = True
+
+    server = serve(short)
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        make_post()(server.url, json={}, headers={}, timeout=5)
+
+
+def test_a_body_that_stalls_longer_than_the_read_timeout_is_a_timeout(
+    serve: Callable[[Handler], Server],
+) -> None:
+    def stall(h: http.server.BaseHTTPRequestHandler) -> None:
+        h.send_response(200)
+        h.send_header("Content-Length", "1000")
+        h.end_headers()
+        h.wfile.write(b"0123456789")
+        h.wfile.flush()
+        time.sleep(2)
+
+    server = serve(stall)
+    with pytest.raises(requests.Timeout):
+        make_post()(server.url, json={}, headers={}, timeout=0.3)
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (
+            urllib3_errors.ReadTimeoutError(cast(Any, None), "u", "t"),
+            requests.exceptions.ReadTimeout,
+        ),
+        (urllib3_errors.ProtocolError("cut"), requests.exceptions.ChunkedEncodingError),
+        (urllib3_errors.DecodeError("bad gzip"), requests.exceptions.ContentDecodingError),
+        (urllib3_errors.SSLError("tls"), requests.exceptions.SSLError),
+        (urllib3_errors.HTTPError("other"), requests.exceptions.ConnectionError),
+    ],
+)
+def test_urllib3_errors_are_translated_like_requests_does(
+    raised: Exception, expected: type[Exception]
+) -> None:
+    class Raw:
+        def read1(self, amt: int, decode_content: bool) -> bytes:
+            raise raised
+
+    class Fake:
+        status_code = 200
+        headers: dict[str, str] = {}  # noqa: RUF012
+        encoding = None
+        raw = Raw()
+
+    with pytest.raises(expected):
+        read_limited(Fake(), deadline=1e12)  # type: ignore[arg-type]
+
+
+def test_the_backends_class_a_cut_body_as_transient() -> None:
+    for exc in (requests.exceptions.ChunkedEncodingError("cut"), requests.ReadTimeout("slow")):
+        b = GeminiLlmBackend(
+            api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=raising_post(exc)
+        )
+        with pytest.raises(BackendFailure) as info:
+            b.analyse(GROUPS, CONTEXT)
+        assert info.value.kind == "transient"
