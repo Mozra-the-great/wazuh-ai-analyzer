@@ -387,7 +387,7 @@ ADDED_TO_THE_GENERATION_CONFIG = ("maxOutputTokens",)
 
 
 def _comparable(body: dict[str, Any]) -> dict[str, Any]:
-    cleaned = json.loads(_NONCE.sub("N", json.dumps(body)))
+    cleaned: dict[str, Any] = json.loads(_NONCE.sub("N", json.dumps(body)))
     for key in ADDED_TO_THE_REQUEST:
         cleaned.pop(key, None)
     for key in ADDED_TO_THE_GENERATION_CONFIG:

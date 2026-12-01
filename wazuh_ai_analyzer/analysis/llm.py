@@ -4,6 +4,11 @@ Feature parity with `analyzer.py`: the same request (model, temperature, JSON
 response mode, separate system instruction), the same answer validation and the
 same error classification, including the German `last_error` texts.
 
+Deliberate differences (#97): the adjustable safety filters are off (`safetySettings`),
+the output is capped (`maxOutputTokens`), a blocked batch is bisected and a blocked
+single group becomes a placeholder finding, and a `MAX_TOKENS` answer has its own
+`last_error` text.
+
 The API key goes only into the `x-goog-api-key` header: never into the URL, a log
 line or an exception text. The transport (`analysis/http.py`) does not follow
 redirects, so the header cannot be replayed to another host, and bounds the size and
