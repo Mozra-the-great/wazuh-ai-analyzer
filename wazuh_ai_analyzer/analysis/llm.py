@@ -40,7 +40,6 @@ from .prompt import (
     build_prompt,
     new_nonce,
     validate_result,
-    with_omission_note,
 )
 
 log = logging.getLogger(__name__)
@@ -206,7 +205,7 @@ def merge_results(parts: Sequence[AnalysisResult]) -> AnalysisResult:
         findings=tuple(ordered[:FINDINGS_MAX]),
         mode="llm",
         suspicious_downgrades=sum(p.suspicious_downgrades for p in parts),
-        uncovered_high_level=sum(p.uncovered_high_level for p in parts),
+        uncovered_rules=tuple(dict.fromkeys(r for p in parts for r in p.uncovered_rules)),
         safety_blocked=sum(p.safety_blocked for p in parts),
     )
 
@@ -363,12 +362,12 @@ class GeminiLlmBackend:
             log.error("Gemini: error: %s", exc)
             raise BackendFailure("bad_response", f"Gemini: Fehler: {exc}") from None
         return AnalysisResult(
-            summary=with_omission_note(answer.summary, answer.uncovered_high_level),
+            summary=answer.summary,
             overall_risk=answer.overall_risk,
             findings=answer.findings,
             mode="llm",
             suspicious_downgrades=answer.suspicious_downgrades,
-            uncovered_high_level=len(answer.uncovered_high_level),
+            uncovered_rules=answer.uncovered_high_level,
         )
 
     def _http_failure(self, resp: HttpResponse) -> BackendFailure:

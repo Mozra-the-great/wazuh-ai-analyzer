@@ -66,8 +66,9 @@ class AnalysisResult:
     # the pipeline, never changed.
     suspicious_downgrades: int = 0
     # Rules of a high Wazuh level (>= SUSPICIOUS_LEVEL) that the model left out of its answer
-    # entirely. Counted by the pipeline and named in the summary, never turned into findings.
-    uncovered_high_level: int = 0
+    # entirely. The pipeline counts them and names them at the end of the summary once the
+    # calibration is done (it cuts the summary), never turns them into findings.
+    uncovered_rules: tuple[str, ...] = ()
     # Groups the provider refused to look at (safety block), stored as placeholder findings.
     safety_blocked: int = 0
     # Findings whose severity `calibration` lowered after the backend had rated them.
