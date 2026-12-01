@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from v2.helpers import FakeClock
-from v2.pipeline_support import KEY, FakeGemini, gemini_ok, make_env
+from v2.pipeline_support import KEY, FakeGemini, FakeResponse, gemini_ok, make_env
 from wazuh_ai_analyzer.analysis.backend import BatchContext
 from wazuh_ai_analyzer.analysis.llm import GeminiLlmBackend
 from wazuh_ai_analyzer.analysis.prompt import (
@@ -351,9 +352,8 @@ def test_the_backend_names_the_omitted_rule_in_the_summary_and_counts_it() -> No
         api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake
     )
     result = b.analyse([sanitize_group(g) for g in GROUPS], BatchContext(1, "live", False))
-    assert result.uncovered_high_level == 1
-    assert result.summary.startswith("ruhig Achtung: Wazuh-Level 12 oder höher")
-    assert "Regel 510" in result.summary
+    assert result.uncovered_rules == ("510",)
+    assert result.summary == "ruhig"  # the pipeline adds the note after the calibration
     assert len(result.findings) == 1
 
 
@@ -367,3 +367,41 @@ def test_the_pipeline_counts_omitted_rules(db_path: Path, clock: FakeClock) -> N
     assert env.stats()["uncovered_high_level"] == 1
     assert "Regel 510" in env.row(batch_id)["summary"]
     assert env.findings(batch_id) == []  # a note, not a finding: the counters stay honest
+
+
+def test_the_omission_note_is_added_after_the_calibration_and_never_cut(
+    db_path: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(db_path, clock)
+    env.install(gemini_ok({"summary": "s" * 1990, "overall_risk": "low", "findings": []}))
+    batch_id = env.new_batch(
+        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "wings"}}]
+    )
+    original = env.pipeline._calibrate
+
+    def calibrate_like_the_real_one(result: Any, *args: Any) -> Any:
+        # `calibrate` cuts the summary from the end to make room for its own sentence
+        return replace(original(result, *args), summary=result.summary[:1500] + " Notiz.")
+
+    monkeypatch.setattr(env.pipeline, "_calibrate", calibrate_like_the_real_one)
+    env.run(batch_id)
+    stored = env.row(batch_id)["summary"]
+    assert stored.endswith(omission_note(["510"]))
+    assert len(stored) <= SUMMARY_MAX
+    assert " Notiz. Achtung:" in stored
+
+
+def test_a_bisected_batch_keeps_every_omitted_rule_once() -> None:
+    blocked = FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}})
+    empty = gemini_ok({"summary": "x" * 1900, "overall_risk": "low", "findings": []})
+    fake = FakeGemini(blocked, empty, empty)
+    b = GeminiLlmBackend(
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake
+    )
+    groups = [
+        sanitize_group({"rule_id": rule, "max_level": 12, "agents": ["a"]})
+        for rule in ("700", "701", "702", "703")
+    ]
+    result = b.analyse(groups, BatchContext(1, "live", False))
+    assert result.uncovered_rules == ("700", "701", "702", "703")
+    assert "Regel" not in result.summary  # the note is the pipeline's, applied once to the merge

@@ -33,11 +33,13 @@ import random
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Final
 
 from ..analysis.backend import AnalysisBackend, AnalysisResult, BackendFailure, BatchContext
 from ..analysis.calibration import calibrate
+from ..analysis.prompt import with_omission_note
 from ..config import Config
 from ..ingest.batches import StoredBatch
 from ..ingest.sanitize import AlertGroup, sanitize_group
@@ -248,8 +250,12 @@ class Pipeline:
             result = self._calibrate(result, groups, batch_id, source)
             if result.suspicious_downgrades:
                 self.counters.inc("suspicious_downgrades", result.suspicious_downgrades)
-            if result.uncovered_high_level:
-                self.counters.inc("uncovered_high_level", result.uncovered_high_level)
+            if result.uncovered_rules:
+                self.counters.inc("uncovered_high_level", len(result.uncovered_rules))
+                # After the calibration: it cuts the summary to make room for its own note.
+                result = replace(
+                    result, summary=with_omission_note(result.summary, result.uncovered_rules)
+                )
             if result.safety_blocked:
                 self.counters.inc("safety_blocked", result.safety_blocked)
             log.info(
