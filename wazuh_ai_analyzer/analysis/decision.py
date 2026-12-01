@@ -58,10 +58,8 @@ from .decisions import (
     Question,
     load_definitions,
 )
+from .http import HttpResponse, PostFunction, ResponseTooLarge, default_post, make_post
 from .llm import (
-    HttpResponse,
-    PostFunction,
-    _default_post,
     is_config_error_body,
     quota_failure,
     retry_after_seconds,
@@ -266,7 +264,7 @@ class GeminiDecisionBackend:
         infra_context: str,
         thresholds: DecisionThresholds,
         definitions: Definitions | None = None,
-        post: PostFunction = _default_post,
+        post: PostFunction = default_post,
         scrub: Callable[[str], str] | None = None,
     ) -> None:
         self._api_key = api_key
@@ -286,8 +284,11 @@ class GeminiDecisionBackend:
         config: Config,
         *,
         definitions: Definitions | None = None,
-        post: PostFunction = _default_post,
+        post: PostFunction | None = None,
     ) -> GeminiDecisionBackend:
+        if post is None:
+            proxy = config.gemini.proxy
+            post = make_post(proxy=proxy.reveal() if proxy else None)
         return cls(
             api_key=config.gemini.api_key,
             model=config.analysis.decision_model,
@@ -346,6 +347,9 @@ class GeminiDecisionBackend:
         headers = {"x-goog-api-key": self._api_key.reveal()}
         try:
             return self._post(API_URL, json=payload, headers=headers, timeout=REQUEST_TIMEOUT)
+        except ResponseTooLarge:
+            log.error("Gemini Decision: response above the size limit")
+            raise BackendFailure("bad_response", "Gemini Decision: Antwort zu gross") from None
         except requests.Timeout:
             log.error("Gemini Decision: timeout")
             raise BackendFailure("transient", "Gemini Decision: Timeout") from None

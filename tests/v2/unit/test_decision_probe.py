@@ -12,6 +12,7 @@ import requests
 from v2.decision_support import backend, blocked, decision_ok
 from v2.pipeline_support import KEY, FakeResponse
 from wazuh_ai_analyzer import __main__ as cli
+from wazuh_ai_analyzer.analysis import decision as decision_module
 from wazuh_ai_analyzer.analysis.probe import PROBE_GROUP, probe
 
 
@@ -118,20 +119,21 @@ def test_the_cli_runs_the_probe_with_the_configured_key(
         sent.append({"url": url, **kwargs})
         return decision_ok()
 
-    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(decision_module, "make_post", lambda **_: fake_post)
     monkeypatch.setattr(os, "environ", {"DB_PATH": str(tmp_path / "a.db"), "GEMINI_API_KEY": KEY})
     out = io.StringIO()
     assert cli.main(["probe-decision"], out=out) == cli.EXIT_OK
     assert "HTTP 200" in out.getvalue()
     (call,) = sent
     assert call["headers"] == {"x-goog-api-key": KEY}
-    assert call["allow_redirects"] is False
     assert KEY not in out.getvalue()
 
 
 def test_the_cli_exits_with_failure_when_the_probe_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(requests, "post", lambda url, **kw: FakeResponse(503, text="down"))
+    monkeypatch.setattr(
+        decision_module, "make_post", lambda **_: lambda url, **kw: FakeResponse(503, text="down")
+    )
     monkeypatch.setattr(os, "environ", {"DB_PATH": str(tmp_path / "a.db"), "GEMINI_API_KEY": KEY})
     assert cli.main(["probe-decision"], out=io.StringIO()) == cli.EXIT_FAILURE

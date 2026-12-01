@@ -103,6 +103,7 @@ instance while you compare findings over time.
 | `GEMINI_MODEL` | `gemini-flash-lite-latest` | letters, digits, `.`, `_`, `-`, up to 100 characters (see "The model alias" below) |
 | `GEMINI_TEMPERATURE` | `0.15` | 0 to 2 |
 | `GEMINI_CONCURRENCY` | `2` | 1 to 64 |
+| `GEMINI_PROXY` | none | `http://` or `https://` proxy URL for the requests to Google, optionally with `user:password@` (new, see "Network access") |
 | `INFRA_CONTEXT` | `a self-hosted Linux server environment` | printable text, up to 2000 characters |
 | `RETRY_BASE_DELAY` | `60` | above 0, up to 86400 seconds |
 | `RETRY_MAX_DELAY` | `3600` | above 0, up to 604800 seconds, not below `RETRY_BASE_DELAY` |
@@ -139,6 +140,25 @@ rates with that severity. The API clamps a yes/no probability to 0.01 to 0.99, s
 of `1` behaves like `never`. In `decision` mode the key is read from the same places as in
 `llm` mode, and `DECISION_MODEL` replaces `GEMINI_MODEL` (`GEMINI_TEMPERATURE` is not used).
 `GEMINI_CONCURRENCY` bounds the batches in flight; a batch sends one request per alert group.
+
+## Network access to the provider (#97)
+
+Requests to Google go through `analysis/http.py`, which sets limits that the process
+environment cannot change:
+
+* an answer larger than 4 MiB (counted after decompression) is refused and the batch is
+  retried like any unusable answer (`bad_response`);
+* `timeout` is the deadline for the whole exchange, so a peer that sends one byte at a time
+  cannot hold a worker (a request takes at most about twice the timeout: 90 s for `llm`
+  mode, 30 s per group for `decision` mode);
+* redirects are not followed;
+* the process environment is ignored: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+  `NO_PROXY`, `.netrc`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` have no effect. If the
+  host reaches the internet only through a proxy, set `GEMINI_PROXY` (it is handled like
+  a secret: masked in logs, never printed by `check-config`). A deployment that relied
+  on `HTTPS_PROXY` has to set it before upgrading. There is no setting for a custom CA
+  bundle: connections are verified against the `certifi` bundle that `requests` ships, so a
+  TLS-inspecting proxy whose CA is not in it is not supported.
 
 ## Database
 
