@@ -22,7 +22,6 @@ from typing import BinaryIO
 
 from .archives import (
     AlertFiles,
-    file_head_digest,
     first_line_digest,
     ident_of,
     last_line_boundary,
@@ -70,7 +69,7 @@ def plan_resume(
     elif live is None:
         log.info("First start without a watermark: existing alert logs become history")
         for path in files.find_sibling_files(exclude=ident):
-            segments.append(segment(str(path), 0, None, file_head_digest(path)))
+            segments.append(segment(str(path), 0, None, files.head_digest(path)))
         if boundary > 0:
             segments.append(segment(live_path, 0, boundary, head_now))
     elif (
@@ -118,7 +117,7 @@ def plan_resume(
         for arch_day, path in files.list_dated_archives(exclude=ident):
             if arch_day <= day:
                 continue
-            digest = file_head_digest(path)
+            digest = files.head_digest(path)
             if head_now is not None and digest == head_now:
                 continue  # a copy of the live file (broken hard link), planned below
             log.info("Catching up: archive %s", path)

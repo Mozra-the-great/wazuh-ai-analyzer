@@ -3,8 +3,10 @@ confinement, corrupt watermark, crash windows."""
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
+import os
 import stat
 import sys
 import time
@@ -14,10 +16,15 @@ from pathlib import Path
 import pytest
 
 from v2.ingest_support import Harness, archive_path, ev, lines, wait_for, write
-from wazuh_ai_analyzer.ingest.archives import HEAD_LINE_MAX, first_line_digest, line_digest
+from wazuh_ai_analyzer.ingest.archives import (
+    HEAD_LINE_MAX,
+    ConfinementError,
+    first_line_digest,
+    line_digest,
+)
 from wazuh_ai_analyzer.ingest.lines import ALERT_LINE_MAX, LineKind, read_line
 from wazuh_ai_analyzer.ingest.parse import MAX_DEPTH, LineOutcome, parse_alert_line
-from wazuh_ai_analyzer.ingest.watermark import WATERMARK_MAX_BYTES, WatermarkStore
+from wazuh_ai_analyzer.ingest.watermark import WATERMARK_MAX_BYTES, Segment, WatermarkStore
 from wazuh_ai_analyzer.storage.repo import Repository
 
 
@@ -587,3 +594,115 @@ def test_stop_while_the_store_is_down_ends_the_tailer(h: Harness) -> None:
         t.close()  # joins within 10 s although the tailer is blocked on the full buffer
     assert t.error is None
     assert h.watermark.live is None or h.watermark.live["offset"] == 0
+
+
+# ── open_confined: no window between the check and the open (#97) ─────────────
+
+
+def test_open_confined_reads_plain_and_gzip_files(h: Harness) -> None:
+    plain = h.alerts_log.parent / "2026" / "Nov" / "ossec-alerts-01.json"
+    write(plain, lines(1))
+    packed = plain.with_name("ossec-alerts-02.json.gz")
+    packed.write_bytes(gzip.compress(lines(2)))
+    with h.files.open_confined(plain) as f:
+        assert f.read() == lines(1)
+    with h.files.open_confined(packed) as f:
+        assert f.read() == lines(2)
+    assert h.files.head_digest(plain) == line_digest(lines(1).splitlines()[0])
+    assert h.files.head_digest(packed) == line_digest(lines(2).splitlines()[0])
+
+
+def test_open_confined_closes_the_file_under_a_gzip_stream(h: Harness) -> None:
+    packed = h.alerts_log.parent / "2026" / "Nov" / "ossec-alerts-02.json.gz"
+    packed.parent.mkdir(parents=True)
+    packed.write_bytes(gzip.compress(lines(2)))
+    f = h.files.open_confined(packed)
+    raw = f._raw  # type: ignore[attr-defined]
+    f.close()
+    assert raw.closed
+    packed.unlink()  # a descriptor that stayed open would block this on Windows
+
+
+def test_open_confined_refuses_what_is_not_a_confined_regular_file(
+    h: Harness, tmp_path: Path
+) -> None:
+    outside = tmp_path / "elsewhere" / "secret.json"
+    write(outside, lines(66))
+    write(h.alerts_log, lines(1))
+    with pytest.raises(ConfinementError):
+        h.files.open_confined(outside)
+    with pytest.raises(ConfinementError):
+        h.files.open_confined(h.alerts_log.parent / ".." / "elsewhere" / "secret.json")
+    with pytest.raises(ConfinementError):
+        h.files.open_confined(h.alerts_log.parent)  # the directory itself
+    (h.alerts_log.parent / "sub").mkdir()
+    with pytest.raises(ConfinementError):
+        h.files.open_confined(h.alerts_log.parent / "sub")  # not a regular file
+    with pytest.raises(FileNotFoundError):
+        h.files.open_confined(h.alerts_log.parent / "missing.json")
+    assert h.files.head_digest(outside) is None
+    with h.files.open_confined(h.alerts_log) as f:  # the configured log itself
+        assert f.read() == lines(1)
+
+
+def test_open_confined_refuses_a_file_swapped_after_the_check(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = h.alerts_log.parent / "2026" / "Nov" / "ossec-alerts-01.json"
+    write(target, lines(1))
+    other = h.alerts_log.parent / "keep" / "other.json"
+    write(other, lines(2))
+    real_open = os.open
+
+    def swap_then_open(path: str | Path, flags: int, *args: int) -> int:
+        # What an attacker with write access to the directory would do in the window.
+        # `replace`, not unlink + copy: a freed inode number is reused at once.
+        other.replace(target)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with pytest.raises(ConfinementError, match="changed"):
+        h.files.open_confined(target)
+    assert h.files.head_digest(target) is None
+
+
+def test_open_confined_refuses_a_link_planted_after_the_check(
+    h: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not can_symlink(tmp_path):
+        pytest.skip("creating symlinks is not permitted here")
+    secret = tmp_path / "elsewhere" / "secret.json"
+    write(secret, lines(66))
+    target = h.alerts_log.parent / "2026" / "Nov" / "ossec-alerts-01.json"
+    write(target, lines(1))
+    real_open = os.open
+
+    def plant_then_open(path: str | Path, flags: int, *args: int) -> int:
+        target.unlink()
+        target.symlink_to(secret)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", plant_then_open)
+    with pytest.raises(OSError, match=r"(?i)symbolic|changed|too many"):  # O_NOFOLLOW or identity
+        h.files.open_confined(target)
+
+
+def test_the_backlog_does_not_read_a_file_that_changed_since_it_was_located(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rotated = h.alerts_log.parent / "2020" / "Jan" / "ossec-alerts-01.json"
+    write(rotated, lines(7))
+    head = line_digest(lines(7).splitlines()[0])
+    segment: Segment = {"path": str(rotated), "offset": 0, "end": None, "head": head}
+    worker = h.worker
+    # `locate` sees the right file, then the content is replaced before it is read.
+    real_locate = worker.locate
+
+    def locate_then_replace(seg: Segment) -> Path | None:
+        found = real_locate(seg)
+        write(rotated, lines(8))
+        return found
+
+    monkeypatch.setattr(worker, "locate", locate_then_replace)
+    assert worker.process_segment(segment) == "retry"
+    assert "evt-8" not in h.flat()
