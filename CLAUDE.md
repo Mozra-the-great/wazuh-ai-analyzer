@@ -48,6 +48,7 @@ ui/                  the rewrite's dashboard: Vite + Svelte 5 + kern (source, lo
 deploy/              release tarball files of the rewrite: hardened systemd unit (LoadCredential, /var/ossec hidden except the
                      alert dir), unprivileged-LXC and no-ossec-mask drop-ins, settings example, install.sh (tarball
                      installer: releases/<version> + current symlink, ACL access to the alerts, `--instance` for a shadow run)
+scripts/evaluate.py  decision vs llm evaluation (sample, run, report; docs/evaluation.md)
 scripts/build_release.py  reproducible release tarball (stdlib only); docs/release.md = build, release and sandbox
                      notes, docs/install.md = install/upgrade notes (shipped in the tarball as INSTALL.md)
 install.sh           legacy installer; verifies downloads against checksums.sha256
