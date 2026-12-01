@@ -23,11 +23,12 @@ from typing import Final
 import requests
 
 from ..config import GeminiConfig
-from ..ingest.sanitize import AlertGroup, clean_text
+from ..ingest.sanitize import FINDINGS_MAX, SUMMARY_MAX, AlertGroup, clean_text
 from ..logging_setup import RedactSecrets
 from ..secret import Secret
-from ..storage.contract import AnalysisMode
+from ..storage.contract import OVERALL_RISKS, SEVERITIES, AnalysisMode, OverallRisk
 from .backend import AnalysisResult, BackendFailure, BatchContext
+from .blocked import blocked_finding
 from .http import HttpResponse, PostFunction, ResponseTooLarge, default_post, make_post
 from .prompt import SYSTEM_INSTRUCTION, build_prompt, new_nonce, validate_result
 
@@ -40,6 +41,20 @@ RETRY_AFTER_MAX: Final = 86400.0
 DAILY_QUOTA_WAIT: Final = 3600.0
 MINUTE_QUOTA_WAIT: Final = 65.0
 _DAILY_QUOTA_WORDS: Final = ("quota", "day", "exhausted")
+# Security logs are "harmful" by nature (attack payloads, exploit strings, abusive user
+# names), so the provider's adjustable safety filters are switched off: a block would hide
+# exactly the batches that matter (#97). What the provider still refuses (prohibited
+# content, blocklists, personal data) is handled by `analyse` with a bisection.
+SAFETY_CATEGORIES: Final = (
+    "HARM_CATEGORY_HARASSMENT",
+    "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+    "HARM_CATEGORY_DANGEROUS_CONTENT",
+)
+# Real answers need a small part of this. The cap keeps a model that rambles from running
+# up the bill, and an answer that was cut off is reported as such.
+MAX_OUTPUT_TOKENS: Final = 16384
+TRUNCATED_FINISH_REASON: Final = "MAX_TOKENS"
 _FENCE_START = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
 _FENCE_END = re.compile(r"\s*```$")
 
@@ -100,13 +115,13 @@ _BLOCK_FINISH_REASONS: Final = frozenset(
 )
 
 
-def block_reason(data: object) -> str | None:
-    """The `last_error` text of an answer the provider blocked, or None for any other answer.
+def blocked_answer(data: object) -> tuple[str, str] | None:
+    """`(code, last_error text)` of an answer the provider blocked, or None for any other.
 
     A block is an answer without text: `promptFeedback.blockReason` when the prompt was
     refused, or a candidate whose `finishReason` is a content reason. Without this the
     missing text would raise a `KeyError` and look like a broken answer (#97); the
-    explicit text tells the operator what happened. The reason is a short enum name of
+    explicit text tells the operator what happened. The code is a short enum name of
     the provider, cleaned before it is stored.
     """
     if not isinstance(data, dict):
@@ -114,7 +129,8 @@ def block_reason(data: object) -> str | None:
     feedback = data.get("promptFeedback")
     reason = feedback.get("blockReason") if isinstance(feedback, dict) else None
     if isinstance(reason, str) and reason:
-        return f"Gemini blockiert die Anfrage (blockReason={clean_text(reason, 40)})"
+        code = clean_text(reason, 40)
+        return code, f"Gemini blockiert die Anfrage (blockReason={code})"
     candidates = data.get("candidates")
     first = candidates[0] if isinstance(candidates, list) and candidates else None
     finish = first.get("finishReason") if isinstance(first, dict) else None
@@ -122,8 +138,65 @@ def block_reason(data: object) -> str | None:
         content = first.get("content") if isinstance(first, dict) else None
         parts = content.get("parts") if isinstance(content, dict) else None
         if not parts:
-            return f"Gemini blockiert die Antwort (finishReason={finish})"
+            return finish, f"Gemini blockiert die Antwort (finishReason={finish})"
     return None
+
+
+def block_reason(data: object) -> str | None:
+    """The `last_error` text of a blocked answer (see `blocked_answer`), or None."""
+    blocked = blocked_answer(data)
+    return None if blocked is None else blocked[1]
+
+
+def truncation_reason(data: object) -> str | None:
+    """The `last_error` text of an answer that hit `maxOutputTokens`, or None."""
+    if not isinstance(data, dict):
+        return None
+    candidates = data.get("candidates")
+    first = candidates[0] if isinstance(candidates, list) and candidates else None
+    if isinstance(first, dict) and first.get("finishReason") == TRUNCATED_FINISH_REASON:
+        return f"Gemini: Antwort abgeschnitten (finishReason={TRUNCATED_FINISH_REASON})"
+    return None
+
+
+class _Refused(Exception):
+    """The provider blocked this request (`code` is the reason it named)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+_RISK_ORDER: Final = {risk: position for position, risk in enumerate(OVERALL_RISKS)}
+
+
+def merge_results(parts: Sequence[AnalysisResult]) -> AnalysisResult:
+    """One result from the results of the parts of a bisected batch.
+
+    The summaries are joined, the risk is the most severe known one, the findings keep
+    the most severe `FINDINGS_MAX`, and the counters add up.
+    """
+    joined = " ".join(p.summary for p in parts if p.summary)
+    known = [p.overall_risk for p in parts if p.overall_risk != "unknown"]
+    risk: OverallRisk = min(known, key=lambda r: _RISK_ORDER[r]) if known else "unknown"
+    ordered = sorted(
+        (f for p in parts for f in p.findings), key=lambda f: SEVERITIES.index(f.severity)
+    )
+    if len(ordered) > FINDINGS_MAX:
+        log.warning(
+            "Gemini: %d findings of a bisected batch, %d over the limit dropped",
+            len(ordered),
+            len(ordered) - FINDINGS_MAX,
+        )
+    return AnalysisResult(
+        summary=clean_text(joined, SUMMARY_MAX, multiline=True),
+        overall_risk=risk,
+        findings=tuple(ordered[:FINDINGS_MAX]),
+        mode="llm",
+        suspicious_downgrades=sum(p.suspicious_downgrades for p in parts),
+        safety_blocked=sum(p.safety_blocked for p in parts),
+    )
 
 
 def strip_code_fence(text: str) -> str:
@@ -187,13 +260,59 @@ class GeminiLlmBackend:
             "generationConfig": {
                 "temperature": self._temperature,
                 "responseMimeType": "application/json",
+                "maxOutputTokens": MAX_OUTPUT_TOKENS,
             },
+            "safetySettings": [
+                {"category": category, "threshold": "BLOCK_NONE"} for category in SAFETY_CATEGORIES
+            ],
             "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
         }
 
     def analyse(self, groups: Sequence[AlertGroup], context: BatchContext) -> AnalysisResult:
         if not self._api_key:
             log.error("GEMINI_API_KEY is not set")
+            raise BackendFailure("config", "GEMINI_API_KEY nicht gesetzt")
+        return self._analyse_part(list(groups))
+
+    def _analyse_part(self, groups: list[AlertGroup]) -> AnalysisResult:
+        """The result for `groups`; a blocked request is split in halves.
+
+        A block usually comes from one group (an exploit string, a name list). Halving
+        finds it in about 2 log2(n) extra requests and keeps the other groups analysed;
+        the blocked group itself becomes a placeholder finding, never a dropped batch.
+        Any other failure of a part fails the batch as a whole, as before.
+        """
+        try:
+            return self._request(groups)
+        except _Refused as refused:
+            if len(groups) == 1:
+                log.warning("Gemini: a single alert group was blocked (%s)", refused.code)
+                return self._placeholder_result(groups[0], refused.code)
+            middle = len(groups) // 2
+            log.warning(
+                "Gemini: %s; analysing the %d groups in two parts", refused.message, len(groups)
+            )
+            return merge_results(
+                [self._analyse_part(groups[:middle]), self._analyse_part(groups[middle:])]
+            )
+
+    def _placeholder_result(self, group: AlertGroup, code: str) -> AnalysisResult:
+        finding = blocked_finding(group, code, provider="Gemini")
+        return AnalysisResult(
+            summary=clean_text(
+                f"Eine Alert-Gruppe (Regel {group['rule_id']}) wurde vom Anbieter blockiert"
+                " und nicht ausgewertet.",
+                SUMMARY_MAX,
+            ),
+            overall_risk=finding.severity,
+            findings=(finding,),
+            mode="llm",
+            safety_blocked=1,
+        )
+
+    def _request(self, groups: Sequence[AlertGroup]) -> AnalysisResult:
+        """One `generateContent` request; `_Refused` if the provider blocked it."""
+        if self._api_key is None:  # `analyse` checked this already
             raise BackendFailure("config", "GEMINI_API_KEY nicht gesetzt")
         payload = self.request_payload(groups)
         headers = {"x-goog-api-key": self._api_key.reveal()}
@@ -204,13 +323,17 @@ class GeminiLlmBackend:
             if not resp.ok:
                 raise self._http_failure(resp)
             data = resp.json()
-            blocked = block_reason(data)
+            blocked = blocked_answer(data)
             if blocked is not None:
-                log.warning("Gemini: %s", blocked)
-                raise BackendFailure("bad_response", blocked)
+                log.warning("Gemini: %s", blocked[1])
+                raise _Refused(*blocked)
+            truncated = truncation_reason(data)
+            if truncated is not None:
+                log.error("%s", truncated)
+                raise BackendFailure("bad_response", truncated)
             raw = data["candidates"][0]["content"]["parts"][0]["text"]
             answer = validate_result(json.loads(strip_code_fence(raw)), groups)
-        except BackendFailure:
+        except (BackendFailure, _Refused):
             raise
         except ResponseTooLarge:
             log.error("Gemini: response above the size limit")
