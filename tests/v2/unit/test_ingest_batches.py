@@ -114,3 +114,19 @@ def test_writer_passes_the_analysis_mode(repo: Repository) -> None:
     row = repo.get_batch(stored.batch_id)
     assert row is not None
     assert (row.mode, row.source) == ("decision", "history")
+
+
+def test_a_stored_batch_records_the_highest_level_of_its_groups(repo: Repository) -> None:
+    from wazuh_ai_analyzer.ingest.parse import Alert
+
+    writer = BatchWriter(repo)
+    alerts: list[Alert] = [
+        {"rule": {"id": "1", "level": 6}},
+        {"rule": {"id": "2", "level": 12}},
+        {"rule": {"id": "3", "level": 8}},
+    ]
+    stored = writer.store(alerts, "live")
+    with repo._db.reader() as conn:
+        row = conn.execute("SELECT max_level FROM batches WHERE id=?", (stored.batch_id,))
+        assert row.fetchone()[0] == 12
+    assert writer.store([], "live").batch_id > stored.batch_id

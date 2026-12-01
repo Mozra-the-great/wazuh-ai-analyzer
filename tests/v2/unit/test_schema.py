@@ -72,9 +72,9 @@ def test_fresh_database_reaches_the_latest_version(db_path: Path, clock: FakeClo
     db_path.parent.mkdir()
     result = migrate(Database(db_path), clock=clock)
     assert (result.from_version, result.to_version) == (0, LATEST_VERSION)
-    assert result.applied == (1, 2, 3)
+    assert result.applied == (1, 2, 3, 4)
     rows = _query(Database(db_path), "SELECT version, name, applied_at FROM schema_version")
-    assert [r["version"] for r in rows] == [1, 2, 3]
+    assert [r["version"] for r in rows] == [1, 2, 3, 4]
     assert rows[0]["applied_at"] == "2026-11-25T12:00:00+00:00"
 
 
@@ -82,7 +82,7 @@ def test_second_run_is_a_no_op(database: Database) -> None:
     result = migrate(database)
     assert result.applied == ()
     assert result.from_version == result.to_version == LATEST_VERSION
-    assert len(_query(database, "SELECT * FROM schema_version")) == 3
+    assert len(_query(database, "SELECT * FROM schema_version")) == 4
 
 
 def test_new_columns_and_table(database: Database) -> None:
@@ -138,7 +138,7 @@ def test_pre_retry_database_is_adopted_and_keeps_its_data(db_path: Path) -> None
     conn.close()
 
     result = migrate(Database(db_path))
-    assert result.applied == (1, 2, 3)
+    assert result.applied == (1, 2, 3, 4)
     db = Database(db_path)
     with db.reader() as c:
         columns = table_columns(c, "batches")
@@ -209,16 +209,16 @@ def test_a_failing_migration_rolls_back_completely(
         assert "decision" not in table_columns(conn, "findings")
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='web_sessions'").fetchone()
     monkeypatch.undo()
-    assert migrate(db).applied == (2, 3)
+    assert migrate(db).applied == (2, 3, 4)
 
 
 def test_migration_is_idempotent_when_columns_already_exist(database: Database) -> None:
     # Simulates a crash between the DDL and the version row of an older run.
     with database.transaction() as conn:
         conn.execute("DELETE FROM schema_version WHERE version>=2")
-    assert migrate(database).applied == (2, 3)
+    assert migrate(database).applied == (2, 3, 4)
     with database.reader() as conn:
-        assert current_version(conn) == 3
+        assert current_version(conn) == LATEST_VERSION
 
 
 def test_missing_json_functions_are_reported() -> None:
@@ -246,3 +246,44 @@ def test_connections_use_wal(database: Database) -> None:
 def test_read_only_connections_cannot_write(database: Database) -> None:
     with database.reader() as conn, pytest.raises(sqlite3.OperationalError):
         conn.execute("DELETE FROM batches")
+
+
+# ── version 4: batches.max_level (#97) ────────────────────────────────────────
+
+
+def _version_3_database(db_path: Path) -> Database:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(db_path)
+    migrate(db, up_to=3)
+    return db
+
+
+def test_version_4_fills_in_the_level_of_batches_that_still_wait(db_path: Path) -> None:
+    db = _version_3_database(db_path)
+    groups = json.dumps(
+        [{"max_level": 5}, {"max_level": 12}, {"max_level": 7}, "x", {"max_level": True}]
+    )
+    rows = [
+        ("pending", groups),
+        ("analyzing", json.dumps([{"max_level": 9}])),
+        ("done", groups),  # finished batches are not ordered any more: they stay 0
+        ("pending", "not json"),
+        ("pending", '{"max_level": 14}'),  # not a list
+        ("pending", "[]"),
+        ("pending", json.dumps([{"max_level": -3}, {"max_level": "9"}])),
+    ]
+    with db.transaction() as conn:
+        for status, raw in rows:
+            conn.execute(
+                "INSERT INTO batches (created_at, alert_count, raw_groups, status)"
+                " VALUES ('t', 1, ?, ?)",
+                (raw, status),
+            )
+    assert migrate(db).applied == (4,)
+    levels = [r["max_level"] for r in _query(db, "SELECT max_level FROM batches ORDER BY id")]
+    assert levels == [12, 9, 0, 0, 0, 0, 0]
+
+
+def test_a_legacy_insert_leaves_the_level_at_zero(database: Database) -> None:
+    batch = _insert_batch(database)
+    assert _query(database, "SELECT max_level FROM batches WHERE id=?", batch)[0][0] == 0

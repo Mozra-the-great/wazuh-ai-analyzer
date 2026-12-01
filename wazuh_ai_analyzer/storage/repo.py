@@ -180,8 +180,12 @@ class Repository:
         status: Status = "analyzing",
         mode: AnalysisMode = "llm",
         claimed_at: float | None = None,
+        max_level: int = 0,
     ) -> int:
         """Persist a batch before the analysis starts; returns its id.
+
+        `max_level` is the highest Wazuh level of its alerts; the retry queue takes the
+        batch with the highest one first (see `claim_next_due`).
 
         The default status `analyzing` plus `claimed_at` is what makes the batch
         survive a restart: it is either finished or re-queued.
@@ -194,8 +198,17 @@ class Repository:
         with self._db.transaction() as conn:
             cur = conn.execute(
                 "INSERT INTO batches (created_at, alert_count, raw_groups, status, source,"
-                " claimed_at, mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (iso_utc(self._clock()), alert_count, raw_groups, status, source, claimed_at, mode),
+                " claimed_at, mode, max_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    iso_utc(self._clock()),
+                    alert_count,
+                    raw_groups,
+                    status,
+                    source,
+                    claimed_at,
+                    mode,
+                    max(max_level, 0),
+                ),
             )
             batch_id = cur.lastrowid
         if batch_id is None:  # pragma: no cover - sqlite always sets it after an INSERT
@@ -391,15 +404,17 @@ class Repository:
     def claim_next_due(self, now: float) -> ClaimedBatch | None:
         """Move the next due `pending` batch to `analyzing` and return it.
 
-        Order: live batches first, then the newest (the queue is drained newest first,
-        so what expires under a long quota shortage is the oldest backlog). Returns
-        None when nothing is due or another worker claimed the row first.
+        Order: live batches first, then the highest Wazuh level, then the newest (the queue
+        is drained newest first, so what expires under a long quota shortage is the oldest
+        backlog). The level comes before age so that a flood of low-level alerts cannot push
+        a severe batch back until it expires (#97). Returns None when nothing is due or
+        another worker claimed the row first.
         """
         with self._db.transaction() as conn:
             row = conn.execute(
                 "SELECT id, raw_groups, source FROM batches"
                 " WHERE status='pending' AND COALESCE(next_attempt, 0) <= ?"
-                " ORDER BY (source = 'live') DESC, id DESC LIMIT 1",
+                " ORDER BY (source = 'live') DESC, max_level DESC, id DESC LIMIT 1",
                 (now,),
             ).fetchone()
             if row is None:
