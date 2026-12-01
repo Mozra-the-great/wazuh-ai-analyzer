@@ -13,6 +13,12 @@ Every path this module hands out lies below the alerts directory. Symbolic links
 are followed only when their target stays below it (resolved and prefix-checked),
 so a link planted in the archive tree cannot make the analyzer read and forward
 another file.
+
+A check followed by an `open()` of the same path would leave a window in which the
+path could be swapped. `AlertFiles.open_confined` closes it (#97): it opens the
+resolved path without following a final link and compares device and inode of the open
+descriptor with those of the file that passed the check. Archives are opened only that
+way.
 """
 
 from __future__ import annotations
@@ -38,6 +44,33 @@ SKIP_SUFFIXES: Final = (".sum", ".sig", ".md5", ".sha256", ".tmp")
 READ_ERRORS: Final = (OSError, EOFError, zlib.error)
 
 FileIdent = tuple[int, int]  # (st_dev, st_ino)
+
+# `os.open` flags: never follow a link in the last path component, no inheritance by
+# child processes, and no newline translation on Windows (0 where a platform lacks a flag).
+_OPEN_FLAGS: Final = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+class ConfinementError(OSError):
+    """A file is not (or no longer) the confined regular file that was checked."""
+
+
+class _OwningGzipFile(gzip.GzipFile):
+    """A `GzipFile` over an open file object that closes that file object as well."""
+
+    def __init__(self, raw: BinaryIO) -> None:
+        super().__init__(fileobj=raw, mode="rb")
+        self._raw = raw
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self._raw.close()
 
 
 def open_alert_file(path: Path | str) -> BinaryIO:
@@ -126,6 +159,55 @@ class AlertFiles:
         except (OSError, RuntimeError):  # missing, or a symlink loop
             return False
         return real != real_root and real.is_relative_to(real_root)
+
+    def open_confined(self, path: Path | str) -> BinaryIO:
+        """Open an alert file for binary reading (gunzipping `.gz`) if it is confined.
+
+        The configured live log is opened as it is. Any other path is resolved and
+        must lie below the alerts directory and be a regular file. The resolved path is
+        then opened without following a final link, and the open descriptor must be the
+        same file (device and inode) as the one that passed the check, so a path that was
+        swapped for a link or another file in between is refused.
+
+        Raises `ConfinementError` for a path outside the directory, a path that is not a
+        regular file and a file that changed during the check; other `OSError`s are the
+        usual read errors (missing file, permissions).
+        """
+        candidate = Path(path)
+        if candidate == self.alerts_log:
+            return open_alert_file(candidate)
+        real_root = self._real_root()
+        if real_root is None:
+            raise ConfinementError(f"{self.root} is not available")
+        try:
+            real = candidate.resolve(strict=True)
+        except RuntimeError as exc:  # a symbolic link loop
+            raise ConfinementError(f"{candidate}: symbolic link loop") from exc
+        if real == real_root or not real.is_relative_to(real_root):
+            raise ConfinementError(f"{candidate} is outside the alerts directory")
+        checked = real.stat()
+        if not stat.S_ISREG(checked.st_mode):
+            raise ConfinementError(f"{candidate} is not a regular file")
+        fd = os.open(real, _OPEN_FLAGS)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or ident_of(opened) != ident_of(checked):
+                raise ConfinementError(f"{candidate} changed while it was checked")
+            raw = cast(BinaryIO, os.fdopen(fd, "rb"))
+        except BaseException:
+            os.close(fd)
+            raise
+        if real.name.endswith(".gz"):
+            return cast(BinaryIO, _OwningGzipFile(raw))
+        return raw
+
+    def head_digest(self, path: Path | str) -> str | None:
+        """`file_head_digest` for a file below the alerts directory (opened confined)."""
+        try:
+            with self.open_confined(path) as f:
+                return first_line_digest(f, closed=True)
+        except READ_ERRORS:
+            return None
 
     def _confined_dirs(self, parent: Path, real_root: Path) -> list[Path]:
         out: list[Path] = []
@@ -230,7 +312,7 @@ class AlertFiles:
         far = [a for a in reversed(archives) if a[0] < cutoff]
         siblings = [(saved_day, p) for p in self.find_sibling_files()]
         for day, path in siblings + near + far:
-            if file_head_digest(path) == head:
+            if self.head_digest(path) == head:
                 return path, day
         return None
 

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from ..config import BatchingConfig
-from .archives import READ_ERRORS, AlertFiles, file_head_digest, open_alert_file
+from .archives import READ_ERRORS, AlertFiles, ConfinementError, first_line_digest
 from .batches import BatchWriter, StoredBatch
 from .counters import IngestCounters
 from .lines import LineKind, read_line
@@ -100,7 +100,7 @@ class BacklogWorker:
             if not self._files.is_confined(candidate):
                 log.warning("Backlog: %s is outside the alerts directory, not read", candidate)
                 continue
-            if seg["head"] is None or file_head_digest(candidate) == seg["head"]:
+            if seg["head"] is None or self._files.head_digest(candidate) == seg["head"]:
                 return Path(candidate)
         if seg["head"] is not None:
             found = self._files.find_previous_file(seg["head"], self._clock())
@@ -145,7 +145,10 @@ class BacklogWorker:
         count = 0
         min_level = self._batching.min_level
         try:
-            with open_alert_file(path) as f:
+            with self._files.open_confined(path) as f:
+                if seg["head"] is not None and first_line_digest(f, closed=True) != seg["head"]:
+                    # Swapped for another file since `locate` looked at it (#97).
+                    raise ConfinementError(f"{path} is no longer the file of this segment")
                 f.seek(offset)
                 while end is None or offset < end:
                     if self._stop.is_set():
