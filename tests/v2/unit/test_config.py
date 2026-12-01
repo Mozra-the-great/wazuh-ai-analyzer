@@ -69,12 +69,14 @@ TABLE: list[tuple[str, Getter, Any]] = [
     ("DECISION_MODEL", lambda c: c.analysis.decision_model, "gemini-decision-1"),
     ("DECISION_THRESHOLDS", lambda c: c.analysis.decision_thresholds, DecisionThresholds()),
     ("GEMINI_API_KEY_FILE", lambda c: c.gemini.api_key, None),
+    ("GEMINI_PROXY", lambda c: c.gemini.proxy, None),
 ]
 NEW_VARIABLES = {
     "ANALYSIS_MODE",
     "DECISION_MODEL",
     "DECISION_THRESHOLDS",
     "GEMINI_API_KEY_FILE",
+    "GEMINI_PROXY",
     "TRUSTED_PROXY_ADDRESSES",
 }
 LEGACY_VARIABLES = {name for name, _, _ in TABLE} - NEW_VARIABLES
@@ -477,3 +479,36 @@ def test_threshold_defaults_and_overrides() -> None:
 def test_thresholds_from_environment() -> None:
     config = load_config({"DECISION_THRESHOLDS": "high=0.45"})
     assert config.analysis.decision_thresholds.high == 0.45
+
+
+def test_gemini_proxy_is_an_explicit_secret_url() -> None:
+    url = "http://user:pw-secret-0001@proxy.example:3128"
+    config = load_config({"GEMINI_PROXY": url})
+    assert config.gemini.proxy is not None
+    assert config.gemini.proxy.reveal() == url
+    assert "pw-secret-0001" not in repr(config)
+    assert url in config.secret_values()  # the log redaction masks it, credentials included
+    assert load_config({"GEMINI_PROXY": "https://proxy.example"}).gemini.proxy is not None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "proxy.example:3128",  # no scheme
+        "socks5://proxy.example:1080",
+        "ftp://proxy.example",
+        "http:///x",
+        "http://proxy.example:0",
+        "http://proxy.example:99999",
+        "http://proxy.example/path",
+        "http://proxy.example?x=1",
+        "http://proxy.example/#frag",
+        "http://pro xy.example",
+        "http://proxy.example:3128/\x00",
+        "http://" + "a" * 600,
+    ],
+)
+def test_invalid_gemini_proxy_is_rejected_without_echoing_it(raw: str) -> None:
+    with pytest.raises(ConfigError, match="GEMINI_PROXY") as info:
+        load_config({"GEMINI_PROXY": raw})
+    assert raw not in str(info.value)

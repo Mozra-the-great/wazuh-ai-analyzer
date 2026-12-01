@@ -30,6 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, cast
+from urllib.parse import urlsplit
 
 from .secret import Secret, SecretFileError, read_secret_file
 from .storage.contract import ANALYSIS_MODES, SEVERITIES, AnalysisMode
@@ -40,6 +41,7 @@ ENV_DECISION_MODEL: Final = "DECISION_MODEL"
 ENV_DECISION_THRESHOLDS: Final = "DECISION_THRESHOLDS"
 ENV_TRUSTED_PROXY_ADDRESSES: Final = "TRUSTED_PROXY_ADDRESSES"
 ENV_API_KEY_FILE: Final = "GEMINI_API_KEY_FILE"
+ENV_GEMINI_PROXY: Final = "GEMINI_PROXY"
 ENV_CREDENTIALS_DIRECTORY: Final = "CREDENTIALS_DIRECTORY"
 CREDENTIAL_NAME: Final = "gemini"
 
@@ -119,6 +121,9 @@ class GeminiConfig:
     temperature: float
     concurrency: int
     infra_context: str
+    # Explicit proxy URL for the requests to the provider (may carry credentials).
+    # The process environment is never consulted (`analysis/http.py`).
+    proxy: Secret | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +209,7 @@ class Config:
 
     def secret_values(self) -> tuple[str, ...]:
         """Every secret value, for the log redaction filter."""
-        found = (self.gemini.api_key, self.web.dashboard_password_hash)
+        found = (self.gemini.api_key, self.web.dashboard_password_hash, self.gemini.proxy)
         return tuple(secret.reveal() for secret in found if secret is not None)
 
 
@@ -380,6 +385,40 @@ def _read_infra_context(reader: _Reader) -> str:
     return raw
 
 
+MAX_PROXY_LENGTH = 512
+
+
+def _read_proxy(reader: _Reader) -> Secret | None:
+    raw = reader.raw(ENV_GEMINI_PROXY)
+    if raw is None:
+        return None
+    expectation = (
+        f"{ENV_GEMINI_PROXY}: expected an http:// or https:// proxy URL with a host"
+        " (http://host:3128, optionally with user:password@)"
+    )
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        reader.problems.append(expectation)
+        return None
+    if (
+        len(raw) > MAX_PROXY_LENGTH
+        or not raw.isascii()
+        or not raw.isprintable()
+        or " " in raw
+        or parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or port == 0
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
+        reader.problems.append(expectation)
+        return None
+    return Secret(raw)
+
+
 def _validate_key(reader: _Reader, source: str, value: str) -> Secret | None:
     if not _KEY_RE.match(value):
         reader.problems.append(
@@ -501,6 +540,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         temperature=r.number("GEMINI_TEMPERATURE", 0.15, minimum=0, maximum=2),
         concurrency=r.integer("GEMINI_CONCURRENCY", 2, minimum=1, maximum=64),
         infra_context=_read_infra_context(r),
+        proxy=_read_proxy(r),
     )
     retry = RetryConfig(
         base_delay=r.number(

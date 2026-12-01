@@ -5,8 +5,9 @@ response mode, separate system instruction), the same answer validation and the
 same error classification, including the German `last_error` texts.
 
 The API key goes only into the `x-goog-api-key` header: never into the URL, a log
-line or an exception text. Redirects are not followed, so the header cannot be
-replayed to another host. The log redaction filter (#41) is the second line of
+line or an exception text. The transport (`analysis/http.py`) does not follow
+redirects, so the header cannot be replayed to another host, and bounds the size and
+the duration of an answer. The log redaction filter (#41) is the second line of
 defence.
 """
 
@@ -17,7 +18,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Sequence
-from typing import Any, Final, Protocol
+from typing import Final
 
 import requests
 
@@ -27,6 +28,7 @@ from ..logging_setup import RedactSecrets
 from ..secret import Secret
 from ..storage.contract import AnalysisMode
 from .backend import AnalysisResult, BackendFailure, BatchContext
+from .http import HttpResponse, PostFunction, ResponseTooLarge, default_post, make_post
 from .prompt import SYSTEM_INSTRUCTION, build_prompt, new_nonce, validate_result
 
 log = logging.getLogger(__name__)
@@ -40,33 +42,6 @@ MINUTE_QUOTA_WAIT: Final = 65.0
 _DAILY_QUOTA_WORDS: Final = ("quota", "day", "exhausted")
 _FENCE_START = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
 _FENCE_END = re.compile(r"\s*```$")
-
-
-class HttpResponse(Protocol):
-    """The part of `requests.Response` the backend uses (tests pass fakes)."""
-
-    @property
-    def status_code(self) -> int: ...
-
-    @property
-    def ok(self) -> bool: ...
-
-    @property
-    def text(self) -> str: ...
-
-    @property
-    def headers(self) -> Any: ...
-
-    def json(self) -> Any: ...
-
-
-PostFunction = Callable[..., HttpResponse]
-
-
-def _default_post(
-    url: str, *, json: dict[str, object], headers: dict[str, str], timeout: float
-) -> HttpResponse:
-    return requests.post(url, json=json, headers=headers, timeout=timeout, allow_redirects=False)
 
 
 def retry_after_seconds(resp: HttpResponse) -> float:
@@ -168,7 +143,7 @@ class GeminiLlmBackend:
         model: str,
         temperature: float,
         infra_context: str,
-        post: PostFunction = _default_post,
+        post: PostFunction = default_post,
         nonce: Callable[[], str] = new_nonce,
         scrub: Callable[[str], str] | None = None,
     ) -> None:
@@ -185,8 +160,10 @@ class GeminiLlmBackend:
 
     @classmethod
     def from_config(
-        cls, gemini: GeminiConfig, *, post: PostFunction = _default_post
+        cls, gemini: GeminiConfig, *, post: PostFunction | None = None
     ) -> GeminiLlmBackend:
+        if post is None:
+            post = make_post(proxy=gemini.proxy.reveal() if gemini.proxy else None)
         return cls(
             api_key=gemini.api_key,
             model=gemini.model,
@@ -235,6 +212,9 @@ class GeminiLlmBackend:
             answer = validate_result(json.loads(strip_code_fence(raw)), groups)
         except BackendFailure:
             raise
+        except ResponseTooLarge:
+            log.error("Gemini: response above the size limit")
+            raise BackendFailure("bad_response", "Gemini: Antwort zu gross") from None
         except requests.Timeout:
             log.error("Gemini: timeout")
             raise BackendFailure("transient", "Gemini: Timeout") from None

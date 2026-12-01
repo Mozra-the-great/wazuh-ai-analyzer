@@ -37,7 +37,6 @@ from wazuh_ai_analyzer.analysis.decision import (
     validate_answers,
 )
 from wazuh_ai_analyzer.analysis.decisions import load_definitions
-from wazuh_ai_analyzer.analysis.llm import _default_post
 from wazuh_ai_analyzer.analysis.text_templates import COUNT_MARK
 from wazuh_ai_analyzer.config import DecisionThresholds
 from wazuh_ai_analyzer.ingest.sanitize import FINDINGS_MAX
@@ -156,17 +155,6 @@ def test_missing_key_is_config_and_sends_nothing() -> None:
     assert failure_of(b).kind == "config"
     assert calls(b) == []
 
-
-def test_the_real_post_does_not_follow_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, object] = {}
-
-    def fake_post(url: str, **kwargs: object) -> FakeResponse:
-        seen.update(kwargs, url=url)
-        return decision_ok()
-
-    monkeypatch.setattr(requests, "post", fake_post)
-    _default_post(API_URL, json={}, headers={}, timeout=1.0)
-    assert seen["allow_redirects"] is False
 
 
 # ── the answers ──────────────────────────────────────────────────────────────

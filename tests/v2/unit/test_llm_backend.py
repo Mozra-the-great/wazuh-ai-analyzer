@@ -18,7 +18,6 @@ from wazuh_ai_analyzer.analysis.llm import (
     API_BASE,
     REQUEST_TIMEOUT,
     GeminiLlmBackend,
-    _default_post,
     block_reason,
     strip_code_fence,
 )
@@ -162,18 +161,6 @@ def test_the_key_is_only_in_the_header() -> None:
     assert KEY not in str(call.json)
     assert KEY not in repr(b.__dict__)
 
-
-def test_the_real_post_does_not_follow_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, object] = {}
-
-    def fake_post(url: str, **kwargs: object) -> FakeResponse:
-        seen.update(kwargs, url=url)
-        return gemini_ok()
-
-    monkeypatch.setattr(requests, "post", fake_post)
-    _default_post("https://example.invalid/x", json={}, headers={}, timeout=1.0)
-    assert seen["allow_redirects"] is False
-    assert seen["timeout"] == 1.0
 
 
 INVALID_KEY_400 = {
