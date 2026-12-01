@@ -7,7 +7,6 @@ import gzip
 import io
 import json
 import os
-import shutil
 import stat
 import sys
 import time
@@ -657,8 +656,8 @@ def test_open_confined_refuses_a_file_swapped_after_the_check(
 
     def swap_then_open(path: str | Path, flags: int, *args: int) -> int:
         # What an attacker with write access to the directory would do in the window.
-        target.unlink()
-        shutil.copyfile(other, target)
+        # `replace`, not unlink + copy: a freed inode number is reused at once.
+        other.replace(target)
         return real_open(path, flags, *args)
 
     monkeypatch.setattr(os, "open", swap_then_open)
