@@ -201,15 +201,49 @@ limited per unit (`MemoryMax=256M`): plan for the sum of both.
 
 ## Roll back
 
-```sh
-sudo ln -sfn releases/<previous-version> /opt/wazuh-ai-analyzer/current
-sudo systemctl restart wazuh-ai-analyzer
-```
+Take a backup of `data/` before every upgrade (`analyses.db` with `sqlite3 analyses.db ".backup <file>"`
+while the service is stopped, plus `watermark.json` and `session.key`). A migration only adds, but how
+far back you can go depends on the schema version of the database (`python -m wazuh_ai_analyzer migrate`
+prints it):
 
-The previous release reads the migrated database (the rollback tests in CI prove it for the legacy
-service as well). To go back to the old single-file service instead, restore its unit file and start
-it; it reads the same database and `watermark.json`. Restore the database backup only if a migration
-failed half way.
+* **To the previous 2.x release**: switch the symlink and restart.
+
+  ```sh
+  sudo ln -sfn releases/<previous-version> /opt/wazuh-ai-analyzer/current
+  sudo systemctl restart wazuh-ai-analyzer
+  ```
+
+  This works as long as the previous release knows the database's schema version. A release that is
+  older than the newest migration refuses the database (`SchemaTooNewError`, the service does not
+  start). Then stop the service, restore the database backup taken before the upgrade, and accept that
+  the batches and findings written since then are gone. Restore `watermark.json` from the same backup too,
+  so that the alerts since then are analysed again instead of skipped.
+* **To the old single-file service** (`analyzer.py`), while a release or checkout that still contains it
+  is at hand: it reads the migrated database and `watermark.json` unchanged. Two things differ from
+  the 2.x service:
+  1. The old unit has no `/var/ossec` mask, so the service user must reach `/var/ossec/logs/alerts`
+     through the directory permissions. With `--alerts-access acl` the installer removed the user from
+     the alerts group (normally `wazuh`), and `/var/ossec` itself is `root:wazuh 0750`: the user cannot
+     traverse it, although the ACL on the file says it may read it. Put the user back into that group
+     before starting the old unit (use the group that owns the alert directory):
+
+     ```sh
+     sudo usermod -aG "$(stat -c %G /var/ossec/logs/alerts/alerts.json)" wazuh-ai-analyzer
+     ```
+
+     Check it as the service user, outside any unit:
+     `sudo runuser -u wazuh-ai-analyzer -- test -r /var/ossec/logs/alerts/alerts.json && echo ok`.
+  2. Restore the old unit file and its environment file. The old service reads `GEMINI_API_KEY` from
+     its environment, while the 2.x service keeps the key in the credential file
+     `/etc/wazuh-ai-analyzer/gemini`: put the key back into the environment file. Then
+     `systemctl daemon-reload`, stop the 2.x service and start the old one.
+
+  Going the other way again (back to 2.x with `--alerts-access acl`) is the normal install: the installer
+  removes the group membership once the ACL is in place. The old service goes away for good with the
+  cleanup step of the rewrite (#91); after it, only the first kind of rollback exists.
+
+Restore the database backup only if a migration failed half way or the previous release refuses the
+schema.
 
 ## Unprivileged container (LXC)
 
