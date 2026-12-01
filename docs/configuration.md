@@ -167,3 +167,10 @@ exporter). Changes are additive only; see `wazuh_ai_analyzer/storage/contract.py
 `tests/v2/contract/`. `python -m wazuh_ai_analyzer migrate` creates or migrates the
 database in place. The previous release keeps working on a migrated database, which is
 the rollback path (`tests/v2/rollback/`).
+
+Schema version 4 (#97) adds `batches.max_level` (the highest Wazuh level of a batch, `0` for
+batches written by `analyzer.py`). The retry queue takes live batches first, then the highest
+level, then the newest, so a flood of low-level alerts cannot keep a severe batch waiting
+until it expires. A 2.x release older than version 4 refuses such a database
+(`SchemaTooNewError`): going back to one of them needs the backup taken before the upgrade.
+Going back to `analyzer.py` keeps working (it ignores the column).

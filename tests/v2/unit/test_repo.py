@@ -238,3 +238,65 @@ def test_a_failed_batch_drops_its_scratch_data(
     repo.save_decision_partial(batch_id, "{}")
     repo.fail_batch(batch_id, reason="permanent: x")
     assert repo.load_decision_partial(batch_id) is None
+
+
+# ── claim order of the retry queue (#97) ──────────────────────────────────────
+
+
+def queued(repo: Repository, source: Any, level: int) -> int:
+    return repo.insert_batch(
+        alert_count=1, raw_groups="[]", source=source, status="pending", max_level=level
+    )
+
+
+def claimed_ids(repo: Repository) -> list[int]:
+    ids: list[int] = []
+    while (claim := repo.claim_next_due(clock_now(repo))) is not None:
+        ids.append(claim.id)
+    return ids
+
+
+def clock_now(repo: Repository) -> float:
+    return 4_000_000_000.0  # everything is due
+
+
+def test_the_queue_takes_live_first_then_the_highest_level_then_the_newest(
+    repo: Repository,
+) -> None:
+    old_severe = queued(repo, "live", 13)
+    flood = [queued(repo, "live", 5) for _ in range(3)]
+    mid = queued(repo, "live", 9)
+    newest_severe = queued(repo, "live", 13)
+    history_severe = queued(repo, "history", 15)
+    history = queued(repo, "history", 7)
+    assert claimed_ids(repo) == [
+        newest_severe,
+        old_severe,
+        mid,
+        *reversed(flood),
+        history_severe,
+        history,
+    ]
+
+
+def test_a_flood_of_low_level_batches_does_not_push_a_severe_one_back(repo: Repository) -> None:
+    severe = queued(repo, "live", 12)
+    for _ in range(50):
+        queued(repo, "live", 5)
+    claim = repo.claim_next_due(clock_now(repo))
+    assert claim is not None
+    assert claim.id == severe
+
+
+def test_batches_without_a_level_sort_as_level_zero(repo: Repository) -> None:
+    unknown = queued(repo, "live", 0)
+    low = queued(repo, "live", 5)
+    assert claimed_ids(repo) == [low, unknown]
+
+
+def test_a_negative_level_is_stored_as_zero(repo: Repository) -> None:
+    batch = queued(repo, "live", -4)
+    record = repo.get_batch(batch)
+    assert record is not None
+    with repo._db.reader() as conn:
+        assert conn.execute("SELECT max_level FROM batches WHERE id=?", (batch,)).fetchone()[0] == 0

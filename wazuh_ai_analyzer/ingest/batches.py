@@ -45,6 +45,7 @@ class BatchWriter:
             raw_groups=json.dumps(groups),
             source=source,
             mode=self._mode,
+            max_level=max((g["max_level"] for g in groups), default=0),
         )
         return StoredBatch(batch_id=batch_id, groups=groups, source=source, alert_count=len(alerts))
 

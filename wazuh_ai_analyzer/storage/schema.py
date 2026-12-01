@@ -20,10 +20,18 @@ Versions:
   `findings.confidence`, `findings.decision`, table `web_sessions`.
 * 3 - `batches.decision_partial` (#88): the answers a decision-mode batch already has,
   so a retry does not pay for them twice. Scratch data, not part of the read interface.
+* 4 - `batches.max_level` (#97): the highest Wazuh level in the batch, so the retry queue can
+  take the most urgent batch first. Rows that wait for an analysis are filled in; the
+  analyzer before this version (`analyzer.py`) leaves it at 0.
+
+A release older than version 4 refuses a version 4 database (`SchemaTooNewError`), so going
+back to a 2.x release needs the database backup that the upgrade guide asks for; going back
+to `analyzer.py` keeps working on the migrated database.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
@@ -124,6 +132,12 @@ _V2_STATEMENTS: tuple[str, ...] = (
 _V3_COLUMNS: tuple[tuple[str, str, str], ...] = (("batches", "decision_partial", "TEXT"),)
 
 
+# Version 4: the highest Wazuh level of a batch, for the claim order of the retry queue.
+_V4_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("batches", "max_level", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
 class MigrationError(Exception):
     """The database cannot be migrated safely."""
 
@@ -181,6 +195,34 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
         log.info("Database migrated: added %s", column)
 
 
+def _batch_level(raw_groups: object) -> int:
+    """The highest `max_level` of a stored `raw_groups` document; 0 if it is unreadable."""
+    try:
+        groups = json.loads(str(raw_groups))
+    except (ValueError, RecursionError):
+        return 0
+    if not isinstance(groups, list):
+        return 0
+    levels = [g.get("max_level") for g in groups if isinstance(g, dict)]
+    return max(
+        (lv for lv in levels if isinstance(lv, int) and not isinstance(lv, bool) and lv > 0),
+        default=0,
+    )
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    for column in _add_missing_columns(conn, _V4_COLUMNS):
+        log.info("Database migrated: added %s", column)
+    # Only batches that still wait for an analysis are ordered by it; finished ones keep 0.
+    rows = conn.execute(
+        "SELECT id, raw_groups FROM batches WHERE status IN ('pending', 'analyzing')"
+    ).fetchall()
+    for batch_id, raw_groups in rows:
+        level = _batch_level(raw_groups)
+        if level:
+            conn.execute("UPDATE batches SET max_level=? WHERE id=?", (level, batch_id))
+
+
 @dataclass(frozen=True, slots=True)
 class Migration:
     version: int
@@ -192,6 +234,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "adopt legacy schema", _migrate_v1),
     Migration(2, "mode, decision columns and web sessions", _migrate_v2),
     Migration(3, "decision partial answers", _migrate_v3),
+    Migration(4, "batch max level", _migrate_v4),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

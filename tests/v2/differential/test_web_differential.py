@@ -188,8 +188,10 @@ def test_batches_are_the_same_with_the_same_columns(both: tuple[FlaskClient, Web
     assert len(old) == len(new) == 7
     for old_batch, new_batch in zip(old, new, strict=True):
         # The legacy `SELECT b.*` on the migrated database returns exactly our columns,
-        # plus the scratch column of the decision backend, which our API leaves out.
-        assert {k: v for k, v in old_batch.items() if k != "decision_partial"} == new_batch
+        # plus the scratch column of the decision backend and the claim order column, which
+        # our API leaves out.
+        scratch = ("decision_partial", "max_level")
+        assert {k: v for k, v in old_batch.items() if k not in scratch} == new_batch
         assert old_batch["decision_partial"] is None
 
 
