@@ -12,7 +12,7 @@ never carries analyzer code. A change to `analyzer.py`, `static/index.html` or
 CI-only changes (workflows, lint config, tests) need no pin bump.
 
 ## Stack
-Legacy service (`analyzer.py`): Python 3.10+, Flask + requests + werkzeug (the rewrite adds
+Legacy service (`analyzer.py`): Python 3.11+ (3.10 is no longer tested), Flask + requests + werkzeug (the rewrite adds
 waitress), SQLite (WAL),
 vanilla-JS frontend, installed as a systemd service by `install.sh`. Docs and code comments
 are German (README, scripts); keep that in existing files.
