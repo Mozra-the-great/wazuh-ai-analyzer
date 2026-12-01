@@ -50,6 +50,7 @@ from ..secret import Secret
 from ..storage.contract import SEVERITIES, AnalysisMode, OverallRisk, Severity
 from . import text_templates as texts
 from .backend import AnalysisResult, BackendFailure, BatchContext, Finding
+from .blocked import blocked_finding
 from .decisions import (
     RELEVANT,
     RUBRIC_KEYS,
@@ -519,18 +520,10 @@ class GeminiDecisionBackend:
         )
 
     def _placeholder(self, group: AlertGroup, code: str) -> Finding:
-        suffix = texts.title_suffix(group["count"])
-        room = TITLE_MAX - len(texts.BLOCKED_TITLE_PREFIX) - len(suffix)
-        return Finding(
-            title=texts.BLOCKED_TITLE_PREFIX + clean_text(texts.title_base(group), room) + suffix,
-            severity=severity_for_level(group["max_level"]),
-            description=clean_text(
-                texts.blocked_description(group, code), TEXT_MAX, multiline=True
-            ),
-            recommendation=texts.BLOCKED_RECOMMENDATION,
-            affected_agents=tuple(group["agents"]),
-            rule_ids=(group["rule_id"],),
-            confidence=None,
+        return blocked_finding(
+            group,
+            code,
+            provider=texts.PROVIDER,
             decision={
                 "decision_version": self.definitions.decision_version,
                 "wazuh_level": group["max_level"],

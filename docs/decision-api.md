@@ -147,13 +147,21 @@ not done). The calibration of the thresholds stays with #89.
 
 ## Safety blocks in `llm` mode (#97)
 
-`llm` mode now recognises a Gemini block (`promptFeedback.blockReason`, or a candidate
-without parts whose `finishReason` is `SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`,
-`IMAGE_SAFETY` or `RECITATION`) and reports it with its own text, for example
-`Gemini blockiert die Anfrage (blockReason=SAFETY)`, instead of an opaque `KeyError`.
-It stays a `bad_response` (a few retries, then a counted drop with
-`bad_response nach N Versuchen: ...`). Setting `safetySettings` and bisecting a blocked
-batch stay open in #97.
+Security logs look harmful (exploit strings, abusive user names), so `llm` mode sends
+`safetySettings` with the threshold `BLOCK_NONE` for the four adjustable categories
+(harassment, hate speech, sexually explicit, dangerous content) and caps the answer with
+`maxOutputTokens` (16384). What the provider still refuses (prohibited content, blocklists,
+personal data) is recognised (`promptFeedback.blockReason`, or a candidate without parts
+whose `finishReason` is `SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `IMAGE_SAFETY`
+or `RECITATION`) and handled like in `decision` mode: the batch is split in halves
+(recursively, at most 2n - 1 requests for n groups), the halves are analysed on their own and
+merged, and a single group that is still blocked becomes a placeholder finding rated by its
+Wazuh level (`Nicht analysierbar (vom Anbieter blockiert): ...`) and counted in
+`runtime.safety_blocked`. Nothing is dropped. Any other failure of one part fails the whole
+batch as before (and the batch is retried as a whole).
+
+An answer that hit `maxOutputTokens` (`finishReason=MAX_TOKENS`) is not a block: it stays a
+`bad_response` with the text `Gemini: Antwort abgeschnitten (finishReason=MAX_TOKENS)`.
 
 ## Notes for operators and rollback
 

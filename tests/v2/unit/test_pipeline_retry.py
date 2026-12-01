@@ -194,8 +194,24 @@ def test_unparseable_answer_is_retried_a_few_times_only(env: PipelineEnv) -> Non
     assert env.stats()["dropped_bad_response"] == 1
 
 
-def test_a_blocked_batch_is_dropped_with_the_reason_in_last_error(env: PipelineEnv) -> None:
+def test_a_blocked_batch_is_kept_with_a_placeholder_finding(env: PipelineEnv) -> None:
     env.install(FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}}))
+    batch_id = env.new_batch()
+    env.run(batch_id)
+    r = env.row(batch_id)
+    assert r["status"] == "done"
+    assert r["last_error"] is None
+    (finding,) = env.findings(batch_id)
+    assert finding["title"].startswith("Nicht analysierbar (vom Anbieter blockiert): ")
+    assert "Code SAFETY" in finding["description"]
+    stats = env.stats()
+    assert stats["safety_blocked"] == 1
+    assert stats["dropped_bad_response"] == 0
+    assert stats["errors"] == 0
+
+
+def test_a_cut_off_answer_is_dropped_with_the_reason_in_last_error(env: PipelineEnv) -> None:
+    env.install(FakeResponse(200, {"candidates": [{"finishReason": "MAX_TOKENS"}]}))
     batch_id = env.new_batch()
     limit = env.config.retry.bad_response_max
     for _ in range(limit):
@@ -204,7 +220,8 @@ def test_a_blocked_batch_is_dropped_with_the_reason_in_last_error(env: PipelineE
     r = env.row(batch_id)
     assert r["status"] == "error"
     assert r["last_error"] == (
-        f"bad_response nach {limit} Versuchen: Gemini blockiert die Anfrage (blockReason=SAFETY)"
+        f"bad_response nach {limit} Versuchen: Gemini: Antwort abgeschnitten"
+        " (finishReason=MAX_TOKENS)"
     )
     assert contract.classify_error(r["last_error"]) == contract.ERROR_REASON_DROPPED
     assert env.stats()["dropped_bad_response"] == 1

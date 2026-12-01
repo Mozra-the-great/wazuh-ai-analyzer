@@ -96,10 +96,10 @@ def finding_description(
     return "\n".join(lines)
 
 
-def blocked_description(group: AlertGroup, code: str) -> str:
+def blocked_description(group: AlertGroup, code: str, *, provider: str = PROVIDER) -> str:
     lines = _facts(group)
     lines.append(
-        f"{PROVIDER} hat diese Gruppe nicht ausgewertet: der Anbieter hat die Anfrage"
+        f"{provider} hat diese Gruppe nicht ausgewertet: der Anbieter hat die Anfrage"
         f" blockiert (Code {code}). Die Einstufung folgt deshalb nur dem Wazuh-Level."
     )
     return "\n".join(lines)

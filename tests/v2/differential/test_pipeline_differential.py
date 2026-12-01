@@ -380,6 +380,21 @@ def play(side: Side, scenario: Scenario) -> None:
             raise AssertionError(action)
 
 
+# Request parts the rewrite adds on purpose (#97): the adjustable safety filters are off and
+# the output is capped. Everything else must be the request of analyzer.py, word for word.
+ADDED_TO_THE_REQUEST = ("safetySettings",)
+ADDED_TO_THE_GENERATION_CONFIG = ("maxOutputTokens",)
+
+
+def _comparable(body: dict[str, Any]) -> dict[str, Any]:
+    cleaned = json.loads(_NONCE.sub("N", json.dumps(body)))
+    for key in ADDED_TO_THE_REQUEST:
+        cleaned.pop(key, None)
+    for key in ADDED_TO_THE_GENERATION_CONFIG:
+        cleaned.get("generationConfig", {}).pop(key, None)
+    return cleaned
+
+
 def snapshot(side: Side) -> dict[str, Any]:
     conn = sqlite3.connect(side.db_path)
     conn.row_factory = sqlite3.Row
@@ -394,8 +409,7 @@ def snapshot(side: Side) -> dict[str, Any]:
         conn.close()
     quota, upstream = side.status()
     requests_sent = [
-        (c.url, c.headers, c.kwargs.get("timeout"), json.loads(_NONCE.sub("N", json.dumps(c.json))))
-        for c in side.fake.calls
+        (c.url, c.headers, c.kwargs.get("timeout"), _comparable(c.json)) for c in side.fake.calls
     ]
     return {
         "batches": batches,
