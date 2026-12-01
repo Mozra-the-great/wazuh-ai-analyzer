@@ -240,7 +240,7 @@ def _clocked_datetime(clock: FakeClock) -> type[datetime]:
 
 
 # Counters the legacy code does not have; they stay 0 in these scenarios (llm mode).
-COUNTERS_NEW_IN_THE_REWRITE = frozenset({"safety_blocked"})
+COUNTERS_NEW_IN_THE_REWRITE = frozenset({"safety_blocked", "uncovered_high_level"})
 
 
 class Legacy:
@@ -386,6 +386,12 @@ ADDED_TO_THE_REQUEST = ("safetySettings",)
 ADDED_TO_THE_GENERATION_CONFIG = ("maxOutputTokens",)
 
 
+# The sentence the rewrite appends when the model leaves out a rule of a high Wazuh level (#97).
+_OMISSION_NOTE = re.compile(
+    r" Achtung: Wazuh-Level \d+ oder höher, aber vom Modell nicht bewertet.*$", re.S
+)
+
+
 def _comparable(body: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = json.loads(_NONCE.sub("N", json.dumps(body)))
     for key in ADDED_TO_THE_REQUEST:
@@ -407,6 +413,8 @@ def snapshot(side: Side) -> dict[str, Any]:
         ]
     finally:
         conn.close()
+    for batch in batches:
+        batch["summary"] = _OMISSION_NOTE.sub("", batch["summary"] or "")
     quota, upstream = side.status()
     requests_sent = [
         (c.url, c.headers, c.kwargs.get("timeout"), _comparable(c.json)) for c in side.fake.calls

@@ -169,6 +169,34 @@ class ValidatedAnswer:
     overall_risk: OverallRisk
     findings: tuple[NewFinding, ...]
     suspicious_downgrades: int
+    # Rule ids of groups with Wazuh level >= SUSPICIOUS_LEVEL that no finding names (#97).
+    uncovered_high_level: tuple[str, ...] = ()
+
+
+OMISSION_NOTE_RULES: Final = 5
+
+
+def omission_note(rule_ids: Sequence[str]) -> str:
+    """The sentence that names rules of a high Wazuh level the model left out ("" if none)."""
+    if not rule_ids:
+        return ""
+    shown = ", ".join(f"Regel {r}" for r in rule_ids[:OMISSION_NOTE_RULES])
+    more = len(rule_ids) - OMISSION_NOTE_RULES
+    if more > 0:
+        shown += f" und {more} weitere"
+    return (
+        f"Achtung: Wazuh-Level {SUSPICIOUS_LEVEL} oder höher, aber vom Modell nicht bewertet"
+        f" (kein Finding nennt sie): {shown}."
+    )
+
+
+def with_omission_note(summary: str, rule_ids: Sequence[str]) -> str:
+    """`summary` followed by the omission note; the summary is cut, never the note."""
+    note = omission_note(rule_ids)
+    if not note:
+        return summary
+    room = SUMMARY_MAX - len(note) - 1
+    return f"{summary[: max(room, 0)].rstrip()} {note}".strip()
 
 
 def _known_values(groups: Sequence[object], key: str) -> set[str]:
@@ -260,9 +288,24 @@ def validate_result(result: object, groups: Sequence[object] = ()) -> ValidatedA
             )
         findings.append(finding)
 
+    named = {rule for f in findings for rule in f.rule_ids}
+    uncovered = sorted(
+        (
+            rule
+            for rule, level in level_of.items()
+            if rule and level >= SUSPICIOUS_LEVEL and rule not in named
+        ),
+        key=lambda rule: (-level_of[rule], rule),
+    )
+    if uncovered:
+        log.warning(
+            "The answer names no finding for rule(s) %s (level >= %d)", uncovered, SUSPICIOUS_LEVEL
+        )
+
     return ValidatedAnswer(
         summary=clean_text(result.get("summary"), SUMMARY_MAX, multiline=True),
         overall_risk=cast(OverallRisk, risk),
         findings=tuple(findings),
         suspicious_downgrades=suspicious,
+        uncovered_high_level=tuple(uncovered),
     )

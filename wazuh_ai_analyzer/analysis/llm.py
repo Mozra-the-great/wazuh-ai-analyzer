@@ -35,7 +35,13 @@ from ..storage.contract import OVERALL_RISKS, SEVERITIES, AnalysisMode, OverallR
 from .backend import AnalysisResult, BackendFailure, BatchContext
 from .blocked import blocked_finding
 from .http import HttpResponse, PostFunction, ResponseTooLarge, default_post, make_post
-from .prompt import SYSTEM_INSTRUCTION, build_prompt, new_nonce, validate_result
+from .prompt import (
+    SYSTEM_INSTRUCTION,
+    build_prompt,
+    new_nonce,
+    validate_result,
+    with_omission_note,
+)
 
 log = logging.getLogger(__name__)
 
@@ -200,6 +206,7 @@ def merge_results(parts: Sequence[AnalysisResult]) -> AnalysisResult:
         findings=tuple(ordered[:FINDINGS_MAX]),
         mode="llm",
         suspicious_downgrades=sum(p.suspicious_downgrades for p in parts),
+        uncovered_high_level=sum(p.uncovered_high_level for p in parts),
         safety_blocked=sum(p.safety_blocked for p in parts),
     )
 
@@ -356,11 +363,12 @@ class GeminiLlmBackend:
             log.error("Gemini: error: %s", exc)
             raise BackendFailure("bad_response", f"Gemini: Fehler: {exc}") from None
         return AnalysisResult(
-            summary=answer.summary,
+            summary=with_omission_note(answer.summary, answer.uncovered_high_level),
             overall_risk=answer.overall_risk,
             findings=answer.findings,
             mode="llm",
             suspicious_downgrades=answer.suspicious_downgrades,
+            uncovered_high_level=len(answer.uncovered_high_level),
         )
 
     def _http_failure(self, resp: HttpResponse) -> BackendFailure:

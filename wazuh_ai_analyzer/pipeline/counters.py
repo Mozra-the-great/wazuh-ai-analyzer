@@ -20,6 +20,7 @@ CounterName = Literal[
     "dropped_bad_response",
     "expired",
     "suspicious_downgrades",
+    "uncovered_high_level",
     "purged_batches",
     "safety_blocked",
 ]
@@ -37,6 +38,8 @@ class PipelineStats:
     expired: int = 0
     # The model rated a rule of level >= 12 as info/low (#38): flagged, never changed.
     suspicious_downgrades: int = 0
+    # Rules of Wazuh level >= 12 that the model left out of its answer entirely (#97).
+    uncovered_high_level: int = 0
     # Batches deleted by the retention cleanup (RETENTION_DAYS).
     purged_batches: int = 0
     # Alert groups the provider blocked (safety filter); each is stored as a placeholder

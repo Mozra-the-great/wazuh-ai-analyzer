@@ -31,8 +31,14 @@ LEGACY_RUNTIME_KEYS: Final = (
     "suspicious_downgrades",
     "purged_batches",
 )
-# New in the rewrite: lines the legacy code dropped silently, and groups the provider blocked.
-NEW_RUNTIME_KEYS: Final = ("invalid_lines", "oversized_lines", "safety_blocked")
+# New in the rewrite: lines the legacy code dropped silently, groups the provider blocked, and
+# rules of a high Wazuh level that the model left out of its answer.
+NEW_RUNTIME_KEYS: Final = (
+    "invalid_lines",
+    "oversized_lines",
+    "safety_blocked",
+    "uncovered_high_level",
+)
 
 
 def runtime_counters(ingest: IngestStats, pipeline: PipelineStats) -> dict[str, int | bool]:

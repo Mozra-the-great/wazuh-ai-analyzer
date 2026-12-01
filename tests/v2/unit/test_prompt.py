@@ -17,19 +17,22 @@ from typing import Any
 import pytest
 
 from v2.helpers import FakeClock
-from v2.pipeline_support import FakeGemini, gemini_ok, make_env
+from v2.pipeline_support import KEY, FakeGemini, gemini_ok, make_env
 from wazuh_ai_analyzer.analysis.backend import BatchContext
 from wazuh_ai_analyzer.analysis.llm import GeminiLlmBackend
 from wazuh_ai_analyzer.analysis.prompt import (
     SYSTEM_INSTRUCTION,
     build_prompt,
+    omission_note,
     validate_result,
+    with_omission_note,
 )
 from wazuh_ai_analyzer.ingest.sanitize import (
     FINDINGS_MAX,
     LOG_MAX,
     SUMMARY_MAX,
     group_alerts,
+    sanitize_group,
 )
 from wazuh_ai_analyzer.secret import Secret
 
@@ -275,3 +278,92 @@ def test_unexpected_schema_is_retried_not_stored(db_path: Path, clock: FakeClock
     env.run(batch_id)
     b = env.row(batch_id)
     assert (b["status"], b["bad_responses"], env.findings(batch_id)) == ("pending", 1, [])
+
+
+# ── a rule of a high Wazuh level that the answer leaves out (#97) ─────────────
+
+
+def test_a_high_level_rule_without_a_finding_is_reported(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        out = validate_result(
+            {"findings": [{"title": "ssh", "severity": "low", "rule_ids": ["5710"]}]}, GROUPS
+        )
+    assert out.uncovered_high_level == ("510",)
+    assert "510" in caplog.text
+    assert [f.severity for f in out.findings] == ["low"]  # nothing is invented or changed
+
+
+def test_a_named_rule_is_covered_whatever_its_severity() -> None:
+    answer = {"findings": [{"title": "rootkit?", "severity": "info", "rule_ids": ["510"]}]}
+    out = validate_result(answer, GROUPS)
+    assert out.uncovered_high_level == ()
+    assert out.suspicious_downgrades == 1  # the downgrade check is a separate signal
+
+
+def test_levels_below_the_line_and_missing_groups_are_not_reported() -> None:
+    assert validate_result({"findings": []}, [GROUPS[0]]).uncovered_high_level == ()
+    assert validate_result({"findings": []}).uncovered_high_level == ()
+
+
+def test_uncovered_rules_are_listed_by_level_then_id() -> None:
+    groups = [
+        {"rule_id": "900", "max_level": 12},
+        {"rule_id": "100", "max_level": 14},
+        {"rule_id": "200", "max_level": 12},
+        {"rule_id": "5710", "max_level": 7},
+    ]
+    assert validate_result({"findings": []}, groups).uncovered_high_level == ("100", "200", "900")
+
+
+def test_a_finding_cut_by_the_limit_leaves_its_rule_uncovered() -> None:
+    filler = [{"title": f"t{i}", "severity": "low"} for i in range(FINDINGS_MAX)]
+    cut = {"title": "rootkit", "severity": "high", "rule_ids": ["510"]}
+    out = validate_result({"findings": [*filler, cut]}, GROUPS)
+    assert out.uncovered_high_level == ("510",)
+
+
+def test_the_note_names_the_rules_and_survives_a_long_summary() -> None:
+    note = omission_note(["1", "2", "3", "4", "5", "6", "7"])
+    assert note.startswith("Achtung: Wazuh-Level 12 oder höher")
+    assert "Regel 1, Regel 2, Regel 3, Regel 4, Regel 5 und 2 weitere" in note
+    assert omission_note([]) == ""
+    long = "x" * 5000
+    combined = with_omission_note(long, ["510"])
+    assert len(combined) <= SUMMARY_MAX
+    assert combined.endswith(omission_note(["510"]))
+    assert with_omission_note("kurz", []) == "kurz"
+    assert with_omission_note("", ["510"]) == omission_note(["510"])
+
+
+def test_the_backend_names_the_omitted_rule_in_the_summary_and_counts_it() -> None:
+    fake = FakeGemini(
+        gemini_ok(
+            {
+                "summary": "ruhig",
+                "overall_risk": "low",
+                "findings": [{"title": "ssh", "severity": "low", "rule_ids": ["5710"]}],
+            }
+        )
+    )
+    b = GeminiLlmBackend(
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake
+    )
+    result = b.analyse([sanitize_group(g) for g in GROUPS], BatchContext(1, "live", False))
+    assert result.uncovered_high_level == 1
+    assert result.summary.startswith("ruhig Achtung: Wazuh-Level 12 oder höher")
+    assert "Regel 510" in result.summary
+    assert len(result.findings) == 1
+
+
+def test_the_pipeline_counts_omitted_rules(db_path: Path, clock: FakeClock) -> None:
+    env = make_env(db_path, clock)
+    env.install(gemini_ok({"overall_risk": "low", "findings": []}))
+    batch_id = env.new_batch(
+        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "wings"}}]
+    )
+    env.run(batch_id)
+    assert env.stats()["uncovered_high_level"] == 1
+    assert "Regel 510" in env.row(batch_id)["summary"]
+    assert env.findings(batch_id) == []  # a note, not a finding: the counters stay honest
