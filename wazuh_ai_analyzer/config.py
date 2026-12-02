@@ -22,6 +22,7 @@ Rules:
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import math
 import os
@@ -30,7 +31,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
+
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from .secret import Secret, SecretFileError, read_secret_file
 from .storage.contract import ANALYSIS_MODES, SEVERITIES, AnalysisMode
@@ -210,7 +214,10 @@ class Config:
     def secret_values(self) -> tuple[str, ...]:
         """Every secret value, for the log redaction filter."""
         found = (self.gemini.api_key, self.web.dashboard_password_hash, self.gemini.proxy)
-        return tuple(secret.reveal() for secret in found if secret is not None)
+        values = [secret.reveal() for secret in found if secret is not None]
+        if self.gemini.proxy is not None:
+            values.extend(_proxy_credentials(self.gemini.proxy.reveal()))
+        return tuple(dict.fromkeys(values))
 
 
 # ── reading ──────────────────────────────────────────────────────────────────
@@ -388,6 +395,41 @@ def _read_infra_context(reader: _Reader) -> str:
 MAX_PROXY_LENGTH = 512
 
 
+_PROXY_HOST_RE: Final = re.compile(r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$")
+
+
+def _proxy_host_ok(hostname: str | None, parsed: str) -> bool:
+    """A host name or IP literal that `urlsplit` and `urllib3` read the same way."""
+    if not hostname:
+        return False
+    if ":" in hostname:  # an IPv6 literal, possibly with a zone
+        try:
+            ipaddress.ip_address(hostname.partition("%")[0])
+        except ValueError:
+            return False
+        return True
+    return _PROXY_HOST_RE.match(hostname) is not None and parsed.lower() == hostname
+
+
+def _proxy_credentials(proxy: str) -> list[str]:
+    """The parts of a proxy URL that must not reach a log: the user name, the password, both
+    as written and percent-decoded, and the `user:password` pair that goes into the
+    `Proxy-Authorization` header (as written, decoded and base64)."""
+    try:
+        parts = urlsplit(proxy)
+        user, password = parts.username, parts.password
+    except ValueError:
+        return []
+    found: list[str] = []
+    for raw in (user, password):
+        if raw:
+            found.extend((raw, unquote(raw)))
+    if user is not None and password is not None:
+        pair = f"{unquote(user)}:{unquote(password)}"
+        found.extend((f"{user}:{password}", pair, base64.b64encode(pair.encode()).decode()))
+    return found
+
+
 def _read_proxy(reader: _Reader) -> Secret | None:
     raw = reader.raw(ENV_GEMINI_PROXY)
     if raw is None:
@@ -399,7 +441,18 @@ def _read_proxy(reader: _Reader) -> Secret | None:
     try:
         parts = urlsplit(raw)
         port = parts.port
-    except ValueError:
+        # `requests` and `urllib3` parse the URL again at the first request; a proxy that
+        # `urllib3` cannot parse is a mistake of the setup, not a reason to drop batches.
+        target = parse_url(raw)
+    except (ValueError, LocationParseError):
+        reader.problems.append(expectation)
+        return None
+    if (
+        target.scheme not in ("http", "https")
+        or not target.host
+        or target.port == 0
+        or not _proxy_host_ok(parts.hostname, target.host)
+    ):
         reader.problems.append(expectation)
         return None
     if (

@@ -959,6 +959,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
 
 
 # ── command line ─────────────────────────────────────────────────────────────
+def _make_post(config: Config) -> PostFunction:
+    """The transport of the service: `GEMINI_PROXY` is used, the process proxy variables are not."""
+    proxy = config.gemini.proxy
+    return make_post(proxy=proxy.reveal() if proxy is not None else None)
+
+
 def _definitions_and_backend(
     config: Config, thresholds: DecisionThresholds, post: PostFunction | None
 ) -> tuple[Definitions, GeminiDecisionBackend]:
@@ -969,7 +975,7 @@ def _definitions_and_backend(
         infra_context=config.gemini.infra_context,
         thresholds=thresholds,
         definitions=definitions,
-        post=post if post is not None else make_post(),
+        post=post if post is not None else _make_post(config),
     )
     return definitions, backend
 
@@ -1050,7 +1056,7 @@ def command_run(
     if meta_path.is_file():
         first = set(json.loads(meta_path.read_text(encoding="utf-8")))
     ordered = sorted(records, key=lambda r: (r.key not in first, r.key))
-    recorder = Recorder(post if post is not None else make_post())
+    recorder = Recorder(post if post is not None else _make_post(config))
     definitions, backend = _definitions_and_backend(config, DecisionThresholds(), recorder)
     cache = Cache(
         args.out
@@ -1063,7 +1069,7 @@ def command_run(
     print(f"decision: {stats}", file=out)
     code = 1 if stats.stopped.endswith("resume") else 0
     if args.rerun_llm:
-        llm_recorder = Recorder(post if post is not None else make_post())
+        llm_recorder = Recorder(post if post is not None else _make_post(config))
         llm = GeminiLlmBackend(
             api_key=config.gemini.api_key,
             model=config.gemini.model,

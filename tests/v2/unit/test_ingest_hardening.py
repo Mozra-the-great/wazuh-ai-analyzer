@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from v2.ingest_support import Harness, archive_path, ev, lines, wait_for, write
+from wazuh_ai_analyzer.ingest import archives
 from wazuh_ai_analyzer.ingest.archives import (
     HEAD_LINE_MAX,
     ConfinementError,
@@ -654,15 +655,22 @@ def test_open_confined_refuses_a_file_swapped_after_the_check(
     write(other, lines(2))
     real_open = os.open
 
-    def swap_then_open(path: str | Path, flags: int, *args: int) -> int:
+    swapped: list[bool] = []
+
+    def swap_then_open(path: str | Path, flags: int, *args: int, **kwargs: int) -> int:
         # What an attacker with write access to the directory would do in the window.
         # `replace`, not unlink + copy: a freed inode number is reused at once.
-        other.replace(target)
-        return real_open(path, flags, *args)
+        if not swapped:
+            swapped.append(True)
+            other.replace(target)
+        return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", swap_then_open)
     with pytest.raises(ConfinementError, match="changed"):
         h.files.open_confined(target)
+    write(target, lines(1))  # the same attack again, through `head_digest`
+    write(other, lines(2))
+    swapped.clear()
     assert h.files.head_digest(target) is None
 
 
@@ -677,13 +685,90 @@ def test_open_confined_refuses_a_link_planted_after_the_check(
     write(target, lines(1))
     real_open = os.open
 
-    def plant_then_open(path: str | Path, flags: int, *args: int) -> int:
-        target.unlink()
-        target.symlink_to(secret)
-        return real_open(path, flags, *args)
+    planted: list[bool] = []
+
+    def plant_then_open(path: str | Path, flags: int, *args: int, **kwargs: int) -> int:
+        if not planted:
+            planted.append(True)
+            target.unlink()
+            target.symlink_to(secret)
+        return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", plant_then_open)
     with pytest.raises(OSError, match=r"(?i)symbolic|changed|too many"):  # O_NOFOLLOW or identity
+        h.files.open_confined(target)
+
+
+needs_dir_fd = pytest.mark.skipif(
+    not archives._CAN_OPEN_BELOW, reason="the platform cannot open relative to a descriptor"
+)
+
+
+@needs_dir_fd
+def test_open_confined_refuses_a_directory_swapped_for_a_link_after_the_check(
+    h: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = tmp_path / "elsewhere" / "2026" / "Nov" / "ossec-alerts-01.json"
+    write(secret, lines(66))
+    target = h.alerts_log.parent / "2026" / "Nov" / "ossec-alerts-01.json"
+    write(target, lines(1))
+    real_open = os.open
+    planted: list[bool] = []
+
+    def swap_directory_then_open(path: str | Path, flags: int, *args: int, **kwargs: int) -> int:
+        # The path was resolved and its file stat()ed; now a directory on the way becomes a
+        # link to another tree that holds a file of the same name (and the same identity
+        # is not needed: the descriptor must not be reachable through a link at all).
+        if not planted:
+            planted.append(True)
+            moved = h.alerts_log.parent / "2026-moved"
+            (h.alerts_log.parent / "2026").rename(moved)
+            (h.alerts_log.parent / "2026").symlink_to(tmp_path / "elsewhere" / "2026")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_directory_then_open)
+    with pytest.raises(ConfinementError, match="changed"):
+        h.files.open_confined(target)
+    assert h.files.head_digest(target) is None
+
+
+@needs_dir_fd
+def test_open_confined_reads_through_a_link_that_stays_inside_the_directory(
+    h: Harness, tmp_path: Path
+) -> None:
+    if not can_symlink(tmp_path):
+        pytest.skip("creating symlinks is not permitted here")
+    real_dir = h.alerts_log.parent / "2026" / "Nov"
+    write(real_dir / "ossec-alerts-01.json", lines(1))
+    (h.alerts_log.parent / "2027").symlink_to(h.alerts_log.parent / "2026")
+    with h.files.open_confined(h.alerts_log.parent / "2027" / "Nov" / "ossec-alerts-01.json") as f:
+        assert f.read() == lines(1)
+
+
+def test_the_archive_open_does_not_block_on_a_fifo() -> None:
+    assert archives._OPEN_FLAGS & getattr(os, "O_NONBLOCK", 0) == getattr(os, "O_NONBLOCK", 0)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+def test_open_confined_refuses_a_file_swapped_for_a_fifo_without_blocking(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = h.alerts_log.parent / "2026" / "Nov" / "ossec-alerts-01.json"
+    write(target, lines(1))
+    real_open = os.open
+    swapped: list[bool] = []
+
+    def fifo_then_open(path: str | Path, flags: int, *args: int, **kwargs: int) -> int:
+        if not swapped:
+            swapped.append(True)
+            target.unlink()
+            os.mkfifo(target)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fifo_then_open)
+    # Without `O_NONBLOCK` the open would wait for a writer for ever; the identity check on
+    # the descriptor refuses what it opened.
+    with pytest.raises(ConfinementError, match="changed"):
         h.files.open_confined(target)
 
 

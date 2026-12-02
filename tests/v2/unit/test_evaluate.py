@@ -771,3 +771,32 @@ def test_decision_outcomes_survive_the_cache_round_trip() -> None:
     assert blocked is not None
     assert ev.relevance_and_choice(blocked) is None
     assert isinstance(BackendFailure("transient", "x"), Exception)
+
+
+def test_a_run_uses_the_configured_proxy_for_every_request(
+    seeded: Path, tmp_path: Path, env_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "eval"
+    stream = io.StringIO()
+    assert (
+        ev.main(["sample", "--db", str(seeded), "--sample", "12", "--out", str(out)], stream) == 0
+    )
+    api = FakeApi()
+    proxies: list[str | None] = []
+
+    def fake_make_post(*, proxy: str | None = None, **_: Any) -> FakeApi:
+        proxies.append(proxy)
+        return api
+
+    monkeypatch.setattr(ev, "make_post", fake_make_post)
+    monkeypatch.setenv("GEMINI_PROXY", "http://proxy.example:3128")
+    assert ev.main(["run", "--db", str(seeded), "--out", str(out), "--rpm", "0"], stream) == 0
+    assert proxies == ["http://proxy.example:3128"]
+    monkeypatch.delenv("GEMINI_PROXY")
+    proxies.clear()
+    out2 = tmp_path / "eval2"
+    assert (
+        ev.main(["sample", "--db", str(seeded), "--sample", "12", "--out", str(out2)], stream) == 0
+    )
+    assert ev.main(["run", "--db", str(seeded), "--out", str(out2), "--rpm", "0"], stream) == 0
+    assert proxies == [None]

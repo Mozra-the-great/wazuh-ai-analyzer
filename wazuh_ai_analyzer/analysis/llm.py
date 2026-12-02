@@ -18,11 +18,16 @@ defence.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import re
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Final
 
 import requests
@@ -33,7 +38,7 @@ from ..logging_setup import RedactSecrets
 from ..secret import Secret
 from ..storage.contract import OVERALL_RISKS, SEVERITIES, AnalysisMode, OverallRisk
 from .backend import AnalysisResult, BackendFailure, BatchContext
-from .blocked import blocked_finding
+from .blocked import blocked_finding, unanalysed_finding
 from .http import HttpResponse, PostFunction, ResponseTooLarge, default_post, make_post
 from .prompt import (
     SYSTEM_INSTRUCTION,
@@ -65,6 +70,13 @@ SAFETY_CATEGORIES: Final = (
 # up the bill, and an answer that was cut off is reported as such.
 MAX_OUTPUT_TOKENS: Final = 16384
 TRUNCATED_FINISH_REASON: Final = "MAX_TOKENS"
+# A refused batch is split in halves. One refused group costs `1 + 2 * ceil(log2 n)` requests;
+# that is the budget of a batch, so a batch with many refused groups cannot turn into a burst
+# of 2n - 1 requests. What is left when the budget ends becomes placeholder findings.
+BISECTION_PAUSE: Final = 1.0  # seconds between two requests of one batch
+# Results and refusals of the parts of a batch that failed half way (a 429, an outage) are
+# kept in memory, so the retry does not pay for them again. Bounded, lost at a restart.
+PARTIALS_MAX: Final = 256
 _FENCE_START = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
 _FENCE_END = re.compile(r"\s*```$")
 
@@ -170,12 +182,40 @@ def truncation_reason(data: object) -> str | None:
 
 
 class _Refused(Exception):
-    """The provider blocked this request (`code` is the reason it named)."""
+    """The provider blocked this request, or cut the answer off (`code` is the reason).
+
+    Both are answered by splitting the batch: a part of it may well get through.
+    """
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def request_budget(groups: int) -> int:
+    """The most requests one batch of `groups` groups may cost: `2 * ceil(log2 n) + 1`.
+
+    Enough to find a single refused group (the whole batch, then both halves on each of
+    the `ceil(log2 n)` levels), not enough for a burst of `2n - 1` requests.
+    """
+    return 2 * (max(groups, 1) - 1).bit_length() + 1
+
+
+def _parts_key(groups: Sequence[AlertGroup]) -> str:
+    """A stable name for a set of groups (the same groups give the same key)."""
+    blob = json.dumps(list(groups), sort_keys=True, default=str, ensure_ascii=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+@dataclass(slots=True)
+class _Run:
+    """The state of one `analyse` call: its request budget and the parts it touched."""
+
+    total: int  # groups of the whole batch
+    budget: int
+    used: int = 0
+    keys: list[str] = field(default_factory=list)
 
 
 _RISK_ORDER: Final = {risk: position for position, risk in enumerate(OVERALL_RISKS)}
@@ -230,6 +270,8 @@ class GeminiLlmBackend:
         post: PostFunction = default_post,
         nonce: Callable[[], str] = new_nonce,
         scrub: Callable[[str], str] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        pause: float = BISECTION_PAUSE,
     ) -> None:
         self._api_key = api_key
         if scrub is None:
@@ -241,6 +283,10 @@ class GeminiLlmBackend:
         self._infra_context = infra_context
         self._post = post
         self._nonce = nonce
+        self._sleep = sleep
+        self._pause = pause
+        self._partials: OrderedDict[str, AnalysisResult | _Refused] = OrderedDict()
+        self._partials_lock = threading.Lock()
 
     @classmethod
     def from_config(
@@ -283,29 +329,100 @@ class GeminiLlmBackend:
         if not self._api_key:
             log.error("GEMINI_API_KEY is not set")
             raise BackendFailure("config", "GEMINI_API_KEY nicht gesetzt")
-        return self._analyse_part(list(groups))
+        parts = list(groups)
+        run = _Run(total=len(parts), budget=request_budget(len(parts)))
+        result = self._analyse_part(parts, run)
+        self._forget(run.keys)  # the batch is done: nothing is left to resume
+        return result
 
-    def _analyse_part(self, groups: list[AlertGroup]) -> AnalysisResult:
-        """The result for `groups`; a blocked request is split in halves.
+    def _recall(self, key: str) -> AnalysisResult | _Refused | None:
+        with self._partials_lock:
+            found = self._partials.get(key)
+            if found is not None:
+                self._partials.move_to_end(key)
+            return found
+
+    def _remember(self, run: _Run, key: str, value: AnalysisResult | _Refused) -> None:
+        run.keys.append(key)
+        with self._partials_lock:
+            self._partials[key] = value
+            self._partials.move_to_end(key)
+            while len(self._partials) > PARTIALS_MAX:
+                self._partials.popitem(last=False)
+
+    def _forget(self, keys: Sequence[str]) -> None:
+        with self._partials_lock:
+            for key in keys:
+                self._partials.pop(key, None)
+
+    def _analyse_part(self, groups: list[AlertGroup], run: _Run) -> AnalysisResult:
+        """The result for `groups`; a refused request is split in halves.
 
         A block usually comes from one group (an exploit string, a name list). Halving
         finds it in about 2 log2(n) extra requests and keeps the other groups analysed;
         the blocked group itself becomes a placeholder finding, never a dropped batch.
-        Any other failure of a part fails the batch as a whole, as before.
+        The requests of a batch are limited (`request_budget`) and paced; when the budget
+        is spent, the parts that are left become placeholders too. An answer that hit
+        `maxOutputTokens` is split the same way. Any other failure of a part fails the
+        batch as a whole, but what was paid for so far is kept for the retry.
         """
-        try:
-            return self._request(groups)
-        except _Refused as refused:
-            if len(groups) == 1:
-                log.warning("Gemini: a single alert group was blocked (%s)", refused.code)
-                return self._placeholder_result(groups[0], refused.code)
-            middle = len(groups) // 2
-            log.warning(
-                "Gemini: %s; analysing the %d groups in two parts", refused.message, len(groups)
+        key = _parts_key(groups)
+        known = self._recall(key)
+        if isinstance(known, AnalysisResult):
+            run.keys.append(key)
+            return known
+        refused = known
+        if refused is None:
+            if run.used >= run.budget:
+                return self._unanalysed_result(groups)
+            if run.used:
+                self._sleep(self._pause)
+            run.used += 1
+            try:
+                result = self._request(groups)
+            except _Refused as exc:
+                self._remember(run, key, exc)
+                refused = exc
+            else:
+                if len(groups) < run.total:
+                    self._remember(run, key, result)
+                return result
+        else:
+            run.keys.append(key)
+        if len(groups) == 1:
+            log.warning("Gemini: a single alert group was blocked (%s)", refused.code)
+            return self._placeholder_result(groups[0], refused.code)
+        middle = len(groups) // 2
+        log.warning(
+            "Gemini: %s; analysing the %d groups in two parts", refused.message, len(groups)
+        )
+        return merge_results(
+            [self._analyse_part(groups[:middle], run), self._analyse_part(groups[middle:], run)]
+        )
+
+    def _unanalysed_result(self, groups: Sequence[AlertGroup]) -> AnalysisResult:
+        """Placeholders for groups that the request budget of the batch did not reach."""
+        log.warning(
+            "Gemini: the request limit of the batch is reached; %d groups are not analysed",
+            len(groups),
+        )
+        parts: list[AnalysisResult] = []
+        for group in groups:
+            finding = unanalysed_finding(group, provider="Gemini")
+            parts.append(
+                AnalysisResult(
+                    summary=clean_text(
+                        f"Eine Alert-Gruppe (Regel {group['rule_id']}) wurde nach einer Blockade"
+                        " des Anbieters nicht einzeln ausgewertet.",
+                        SUMMARY_MAX,
+                    ),
+                    overall_risk=finding.severity,
+                    findings=(finding,),
+                    mode="llm",
+                    safety_blocked=1,
+                )
             )
-            return merge_results(
-                [self._analyse_part(groups[:middle]), self._analyse_part(groups[middle:])]
-            )
+        return merge_results(parts)
 
     def _placeholder_result(self, group: AlertGroup, code: str) -> AnalysisResult:
         finding = blocked_finding(group, code, provider="Gemini")
@@ -341,6 +458,8 @@ class GeminiLlmBackend:
             truncated = truncation_reason(data)
             if truncated is not None:
                 log.error("%s", truncated)
+                if len(groups) > 1:  # too much to say about this many groups: halve them
+                    raise _Refused(TRUNCATED_FINISH_REASON, truncated)
                 raise BackendFailure("bad_response", truncated)
             raw = data["candidates"][0]["content"]["parts"][0]["text"]
             answer = validate_result(json.loads(strip_code_fence(raw)), groups)

@@ -148,15 +148,22 @@ environment cannot change:
 
 * an answer larger than 4 MiB (counted after decompression) is refused and the batch is
   retried like any unusable answer (`bad_response`);
-* `timeout` is the deadline for the whole exchange, so a peer that sends one byte at a time
-  cannot hold a worker (a request takes at most about twice the timeout: 90 s for `llm`
-  mode, 30 s per group for `decision` mode);
+* `timeout` is the deadline for the whole exchange (90 s for `llm` mode, 30 s per group for
+  `decision` mode), so a peer that sends one byte at a time cannot hold a worker: the body is
+  checked against the deadline between chunks, and a watchdog timer shuts the connection down
+  when the deadline passes while the service is still connecting or waiting for the status line
+  and the headers;
 * redirects are not followed;
 * the process environment is ignored: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
   `NO_PROXY`, `.netrc`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` have no effect. If the
   host reaches the internet only through a proxy, set `GEMINI_PROXY` (it is handled like
-  a secret: masked in logs, never printed by `check-config`). A deployment that relied
-  on `HTTPS_PROXY` has to set it before upgrading. There is no setting for a custom CA
+  a secret: the URL, the user name, the password and the `Proxy-Authorization` value are
+  masked in logs, and it is never printed by `check-config`). The URL is checked when the
+  configuration is loaded (a malformed proxy is a configuration error and the service does
+  not start, instead of every request failing later). With an `http://` proxy the credentials
+  travel in clear text to the proxy (the connection to Google is TLS through a `CONNECT`
+  tunnel either way); use `https://` for the hop to the proxy where the proxy supports it. A
+  deployment that relied on `HTTPS_PROXY` has to set it before upgrading. There is no setting for a custom CA
   bundle: connections are verified against the `certifi` bundle that `requests` ships, so a
   TLS-inspecting proxy whose CA is not in it is not supported.
 
