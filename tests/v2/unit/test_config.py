@@ -464,14 +464,14 @@ def test_threshold_defaults_and_overrides() -> None:
     assert (defaults.critical, defaults.high, defaults.medium, defaults.low, defaults.info) == (
         0.3,
         0.5,
-        0.6,
         0.7,
+        0.8,
         None,
     )
     parsed = parse_decision_thresholds("critical=0.1, high=0.4,info=0.9,low=never,")
     assert parsed.critical == 0.1
     assert parsed.high == 0.4
-    assert parsed.medium == 0.6  # unlisted: default
+    assert parsed.medium == 0.7  # unlisted: default
     assert parsed.low is None
     assert parsed.info == 0.9
     assert parsed.for_severity("high") == 0.4

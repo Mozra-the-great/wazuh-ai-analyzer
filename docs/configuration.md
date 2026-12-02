@@ -127,7 +127,7 @@ instance while you compare findings over time.
 | `SESSION_COOKIE_SECURE` | `true` | `true`, `1`, `yes`, `false`, `0`, `no` |
 | `ANALYSIS_MODE` | `llm` | `llm`, `decision` (new) |
 | `DECISION_MODEL` | `gemini-decision-1` | model name, as `GEMINI_MODEL` (new) |
-| `DECISION_THRESHOLDS` | `critical=0.3,high=0.5,medium=0.6,low=0.7,info=never` | see below (new) |
+| `DECISION_THRESHOLDS` | `critical=0.3,high=0.5,medium=0.7,low=0.8,info=never` | see below (new) |
 
 ### `DECISION_THRESHOLDS`
 

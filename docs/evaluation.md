@@ -64,3 +64,9 @@ the shipped ones), then the calibration of `analysis/calibration.py` on the grou
 (`--no-calibration` turns it off). The calibration of earlier batches (package activity of the last
 day) is not available outside the database, so the report is a little stricter on the decision side
 than production.
+
+## Reports
+
+* [2026-12-02](evaluation/2026-12-02.md): first run on a production database (150 labelled groups, 2,150 decision
+  answers). Rule D7 not met, `llm` stays the default; `DECISION_THRESHOLDS` default changed to
+  `medium=0.7,low=0.8`.
