@@ -168,13 +168,14 @@ class DecisionThresholds:
     """Minimum `relevant` probability per severity for a finding to be created.
 
     `None` means never (no finding of that severity). Defaults are the starting
-    values of #88; the evaluation (#89) tunes them.
+    values of #88 with `medium` and `low` raised by the evaluation of #89
+    (`docs/evaluation/2026-12-02.md`).
     """
 
     critical: float | None = 0.3
     high: float | None = 0.5
-    medium: float | None = 0.6
-    low: float | None = 0.7
+    medium: float | None = 0.7
+    low: float | None = 0.8
     info: float | None = None
 
     def for_severity(self, severity: str) -> float | None:

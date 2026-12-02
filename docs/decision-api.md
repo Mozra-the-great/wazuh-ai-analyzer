@@ -61,7 +61,7 @@ a failed precondition is `config`; any other 400 is `permanent`.
   (for example `1-3f9a0c1d2b4e`). It is stored in `batches.decision_version`, and changing
   any definition changes it even if `version` is not bumped.
 - A group becomes a finding when `relevant >= DECISION_THRESHOLDS[severity]` (defaults:
-  critical 0.3, high 0.5, medium 0.6, low 0.7, info never). Otherwise it is counted in
+  critical 0.3, high 0.5, medium 0.7, low 0.8, info never). Otherwise it is counted in
   the batch summary only.
 - `findings.confidence` is the confidence of the `severity` answer. `findings.decision` holds
   the validated answers and the thresholds used. `batches.mode` is `decision`.

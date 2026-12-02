@@ -460,10 +460,10 @@ def test_a_block_does_not_stop_the_other_groups() -> None:
         ("critical", 0.30, True),
         ("high", 0.49, False),
         ("high", 0.50, True),
-        ("medium", 0.59, False),
-        ("medium", 0.60, True),
-        ("low", 0.69, False),
-        ("low", 0.70, True),
+        ("medium", 0.69, False),
+        ("medium", 0.70, True),
+        ("low", 0.79, False),
+        ("low", 0.80, True),
         ("info", 0.99, False),  # `never`
     ],
 )
