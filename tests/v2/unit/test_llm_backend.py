@@ -18,12 +18,16 @@ from wazuh_ai_analyzer.analysis import create_backend
 from wazuh_ai_analyzer.analysis.backend import AnalysisResult, BackendFailure, BatchContext
 from wazuh_ai_analyzer.analysis.llm import (
     API_BASE,
+    BISECTION_PAUSE,
     MAX_OUTPUT_TOKENS,
+    PARTIALS_MAX,
     REQUEST_TIMEOUT,
     SAFETY_CATEGORIES,
     GeminiLlmBackend,
+    _Run,
     block_reason,
     merge_results,
+    request_budget,
     strip_code_fence,
 )
 from wazuh_ai_analyzer.config import load_config
@@ -37,6 +41,16 @@ CONTEXT = BatchContext(batch_id=1, source="live", is_retry=False)
 GROUPS: list[AlertGroup] = [sanitize_group({"rule_id": "1"})]
 
 
+class Pauses:
+    """A `sleep` that records instead of waiting."""
+
+    def __init__(self) -> None:
+        self.seconds: list[float] = []
+
+    def __call__(self, seconds: float) -> None:
+        self.seconds.append(seconds)
+
+
 def backend(*outcomes: FakeResponse | Exception, key: str | None = KEY) -> GeminiLlmBackend:
     return GeminiLlmBackend(
         api_key=Secret(key) if key is not None else None,
@@ -44,6 +58,7 @@ def backend(*outcomes: FakeResponse | Exception, key: str | None = KEY) -> Gemin
         temperature=0.15,
         infra_context="a lab",
         post=FakeGemini(*outcomes),
+        sleep=Pauses(),
     )
 
 
@@ -166,7 +181,7 @@ def test_request_matches_the_legacy_request() -> None:
 def test_the_key_is_only_in_the_header() -> None:
     fake = FakeGemini(gemini_ok())
     b = GeminiLlmBackend(
-        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake, sleep=Pauses()
     )
     b.analyse(GROUPS, CONTEXT)
     (call,) = fake.calls
@@ -377,7 +392,7 @@ def test_a_blocked_batch_is_bisected_and_only_the_blocked_group_is_lost() -> Non
         blocked,  # 103 alone
     )
     b = GeminiLlmBackend(
-        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake, sleep=Pauses()
     )
     result = b.analyse(many_groups(4), CONTEXT)
     assert [rules_in(c.json) for c in fake.calls] == [
@@ -410,16 +425,110 @@ def test_a_failure_in_one_part_fails_the_whole_batch() -> None:
     assert info.value.kind == "transient"
 
 
-def test_the_bisection_ends_even_if_every_request_is_blocked() -> None:
+def test_the_request_budget_is_enough_for_one_blocked_group_and_grows_slowly() -> None:
+    assert [request_budget(n) for n in (1, 2, 3, 4, 5, 8, 9, 64, 100)] == [
+        1,
+        3,
+        5,
+        5,
+        7,
+        7,
+        9,
+        13,
+        15,
+    ]
+
+
+def test_the_bisection_is_capped_and_the_rest_becomes_placeholders() -> None:
     blocked = FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}})
     fake = FakeGemini(blocked)
+    pauses = Pauses()
     b = GeminiLlmBackend(
-        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake, sleep=pauses
     )
-    result = b.analyse(many_groups(5), CONTEXT)
-    assert len(fake.calls) == 9  # 2 * 5 - 1 requests at most
-    assert result.safety_blocked == 5
-    assert len(result.findings) == 5
+    result = b.analyse(many_groups(8), CONTEXT)
+    assert len(fake.calls) == request_budget(8) == 7  # not 2 * 8 - 1 = 15
+    assert pauses.seconds == [BISECTION_PAUSE] * 6  # paced, none before the first request
+    assert len(result.findings) == 8  # every group is accounted for
+    assert result.safety_blocked == 8
+    titles = [f.title for f in result.findings]
+    assert sum(t.startswith("Nicht analysiert (Anfragelimit nach Blockade)") for t in titles) > 0
+    assert sum(t.startswith("Nicht analysierbar (vom Anbieter blockiert)") for t in titles) > 0
+
+
+class BlocksOneRule:
+    """A fake Gemini that refuses every request that mentions the rule `bad`, else answers."""
+
+    def __init__(self, bad: str) -> None:
+        self.bad = bad
+        self.calls = 0
+
+    def __call__(self, url: str, *, json: dict[str, Any], **kwargs: Any) -> FakeResponse:
+        self.calls += 1
+        rules = rules_in(json)
+        if self.bad in rules:
+            return FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}})
+        return answer_for(*rules)
+
+
+@pytest.mark.parametrize("n", [2, 3, 5, 8, 13, 33])
+def test_one_blocked_group_is_always_found_within_the_budget(n: int) -> None:
+    fake = BlocksOneRule(str(100 + n // 3))
+    b = GeminiLlmBackend(
+        api_key=Secret(KEY),
+        model="m",
+        temperature=0,
+        infra_context="x",
+        post=fake,
+        sleep=Pauses(),
+    )
+    result = b.analyse(many_groups(n), CONTEXT)
+    assert fake.calls <= request_budget(n)
+    assert result.safety_blocked == 1
+    assert len(result.findings) == min(n, FINDINGS_MAX)
+
+
+def test_the_parts_paid_for_survive_a_failure_and_are_not_requested_again() -> None:
+    blocked = FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}})
+    fake = FakeGemini(
+        blocked,  # all four
+        answer_for("100", "101"),  # first half, paid for
+        FakeResponse(503, text="down"),  # second half fails: the batch is retried later
+        blocked,  # (not used)
+    )
+    b = GeminiLlmBackend(
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake, sleep=Pauses()
+    )
+    groups = many_groups(4)
+    with pytest.raises(BackendFailure) as info:
+        b.analyse(groups, CONTEXT)
+    assert info.value.kind == "transient"
+    assert len(fake.calls) == 3
+    # The retry: the refusal of the whole batch and the first half are remembered, so only
+    # the second half is requested.
+    fake.set(
+        FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}}),  # 102 + 103
+        answer_for("102"),
+        FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}}),  # 103 alone
+    )
+    result = b.analyse(groups, CONTEXT)
+    assert [rules_in(c.json) for c in fake.calls[3:]] == [["102", "103"], ["102"], ["103"]]
+    assert result.safety_blocked == 1
+    assert {f.rule_ids[0] for f in result.findings} == {"100", "101", "102", "103"}
+    # Done: nothing is kept for a batch that finished.
+    assert not b._partials
+
+
+def test_a_partial_result_is_dropped_when_the_batch_succeeds_and_the_store_is_bounded() -> None:
+    b = backend(FakeResponse(200, {"promptFeedback": {"blockReason": "SAFETY"}}))
+    for i in range(PARTIALS_MAX + 10):
+        b._remember(
+            _Run(total=1, budget=1),
+            str(i),
+            AnalysisResult(summary="s", overall_risk="low", findings=()),
+        )
+    assert len(b._partials) == PARTIALS_MAX
+    assert "0" not in b._partials
 
 
 def test_merged_findings_keep_the_most_severe_ones_within_the_limit() -> None:
@@ -465,3 +574,35 @@ def test_block_reason_only_reports_real_blocks() -> None:
     assert block_reason({"candidates": [{"finishReason": "SAFETY"}]}) is not None
     assert block_reason({"candidates": [{"finishReason": "STOP"}]}) is None
     assert block_reason([]) is None
+
+
+def test_a_cut_off_answer_for_several_groups_is_bisected() -> None:
+    cut = FakeResponse(
+        200, {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "{"}]}}]}
+    )
+    fake = FakeGemini(cut, answer_for("100", "101"), answer_for("102", "103"))
+    b = GeminiLlmBackend(
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake, sleep=Pauses()
+    )
+    result = b.analyse(many_groups(4), CONTEXT)
+    assert [rules_in(c.json) for c in fake.calls] == [
+        ["100", "101", "102", "103"],
+        ["100", "101"],
+        ["102", "103"],
+    ]
+    assert result.safety_blocked == 0  # nothing was blocked, only too long
+    assert {f.rule_ids[0] for f in result.findings} == {"100", "101", "102", "103"}
+
+
+def test_a_cut_off_answer_for_one_group_still_fails_the_batch() -> None:
+    cut = FakeResponse(
+        200, {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "{"}]}}]}
+    )
+    fake = FakeGemini(cut)
+    b = GeminiLlmBackend(
+        api_key=Secret(KEY), model="m", temperature=0, infra_context="x", post=fake, sleep=Pauses()
+    )
+    with pytest.raises(BackendFailure) as info:
+        b.analyse(many_groups(2), CONTEXT)  # halves of one group each, both cut off
+    assert info.value.kind == "bad_response"
+    assert len(fake.calls) == 2  # the whole batch, then the first half; the failure ends it

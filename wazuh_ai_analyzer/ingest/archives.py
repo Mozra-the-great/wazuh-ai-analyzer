@@ -16,13 +16,15 @@ another file.
 
 A check followed by an `open()` of the same path would leave a window in which the
 path could be swapped. `AlertFiles.open_confined` closes it (#97): it opens the
-resolved path without following a final link and compares device and inode of the open
+resolved path component by component from a descriptor of the alerts directory,
+without following a link at any level, and compares device and inode of the open
 descriptor with those of the file that passed the check. Archives are opened only that
 way.
 """
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import logging
@@ -47,12 +49,45 @@ FileIdent = tuple[int, int]  # (st_dev, st_ino)
 
 # `os.open` flags: never follow a link in the last path component, no inheritance by
 # child processes, and no newline translation on Windows (0 where a platform lacks a flag).
+# `O_NONBLOCK` keeps the open of a FIFO that was swapped in from blocking the ingest thread
+# (it has no effect on a regular file); the `S_ISREG` check on the descriptor then refuses it.
 _OPEN_FLAGS: Final = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_CLOEXEC", 0)
     | getattr(os, "O_BINARY", 0)
+    | getattr(os, "O_NONBLOCK", 0)
 )
+# The directories on the way: no link either, and it has to be a directory.
+_DIR_FLAGS: Final = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_DIRECTORY", 0)
+)
+_CAN_OPEN_BELOW: Final = os.open in os.supports_dir_fd and hasattr(os, "O_DIRECTORY")
+
+
+def _open_below(root: Path, relative: tuple[str, ...]) -> int:
+    """A read-only descriptor of `root/relative...` that crosses no symbolic link.
+
+    `root` is opened as it is (it is the configured, already resolved directory); every
+    further component is opened relative to the descriptor of the one before, with
+    `O_NOFOLLOW`, so a directory that is swapped for a link after the path was checked is
+    refused (`ELOOP`/`ENOTDIR`) instead of followed. Where the platform cannot open
+    relative to a descriptor (Windows), the path is opened in one call.
+    """
+    if not _CAN_OPEN_BELOW:
+        return os.open(root.joinpath(*relative), _OPEN_FLAGS)
+    dir_fd = os.open(root, _DIR_FLAGS | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        for part in relative[:-1]:
+            next_fd = os.open(part, _DIR_FLAGS, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        return os.open(relative[-1], _OPEN_FLAGS, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 class ConfinementError(OSError):
@@ -165,9 +200,11 @@ class AlertFiles:
 
         The configured live log is opened as it is. Any other path is resolved and
         must lie below the alerts directory and be a regular file. The resolved path is
-        then opened without following a final link, and the open descriptor must be the
-        same file (device and inode) as the one that passed the check, so a path that was
-        swapped for a link or another file in between is refused.
+        then opened component by component from the alerts directory without following a
+        link at any level (a directory swapped for a link in between is refused), and the
+        open descriptor must be the same file (device and inode) as the one that passed the
+        check, so a file swapped for another one is refused as well. The open does not
+        block on a FIFO; it is refused as "not a regular file".
 
         Raises `ConfinementError` for a path outside the directory, a path that is not a
         regular file and a file that changed during the check; other `OSError`s are the
@@ -188,7 +225,12 @@ class AlertFiles:
         checked = real.stat()
         if not stat.S_ISREG(checked.st_mode):
             raise ConfinementError(f"{candidate} is not a regular file")
-        fd = os.open(real, _OPEN_FLAGS)
+        try:
+            fd = _open_below(real_root, real.relative_to(real_root).parts)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ConfinementError(f"{candidate} changed while it was checked") from exc
+            raise
         try:
             opened = os.fstat(fd)
             if not stat.S_ISREG(opened.st_mode) or ident_of(opened) != ident_of(checked):

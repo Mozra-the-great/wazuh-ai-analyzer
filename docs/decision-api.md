@@ -154,14 +154,27 @@ Security logs look harmful (exploit strings, abusive user names), so `llm` mode 
 personal data) is recognised (`promptFeedback.blockReason`, or a candidate without parts
 whose `finishReason` is `SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `IMAGE_SAFETY`
 or `RECITATION`) and handled like in `decision` mode: the batch is split in halves
-(recursively, at most 2n - 1 requests for n groups), the halves are analysed on their own and
-merged, and a single group that is still blocked becomes a placeholder finding rated by its
-Wazuh level (`Nicht analysierbar (vom Anbieter blockiert): ...`) and counted in
-`runtime.safety_blocked`. Nothing is dropped. Any other failure of one part fails the whole
-batch as before (and the batch is retried as a whole).
+(recursively), the halves are analysed on their own and merged, and a single group that is
+still blocked becomes a placeholder finding rated by its Wazuh level
+(`Nicht analysierbar (vom Anbieter blockiert): ...`) and counted in `runtime.safety_blocked`.
+Nothing is dropped.
 
-An answer that hit `maxOutputTokens` (`finishReason=MAX_TOKENS`) is not a block: it stays a
-`bad_response` with the text `Gemini: Antwort abgeschnitten (finishReason=MAX_TOKENS)`.
+The search is bounded. One batch of n groups may send at most `2 * ceil(log2 n) + 1` requests,
+which is enough to find one blocked group (3 requests for 2 groups, 7 for 5 to 8, 13 for 33 to
+64) but not a burst of 2n - 1 requests when many groups are blocked. Consecutive requests of a
+batch are one second apart. When the limit is reached, the parts that are still unresolved become
+placeholder findings as well (`Nicht analysiert (Anfragelimit nach Blockade): ...`, rated by the
+Wazuh level, also counted in `runtime.safety_blocked`).
+
+Any other failure of one part (a 429, an outage) fails the whole batch as before and the batch is
+retried as a whole. What was paid for is not lost: the answers and refusals of the parts are kept in
+memory (at most 256 parts, dropped when the batch succeeds, lost at a restart), so the retry
+requests only the parts that are still open.
+
+An answer that hit `maxOutputTokens` (`finishReason=MAX_TOKENS`) for a batch of several groups is
+split in halves in the same way (within the same limit); it is not counted as blocked. For a single
+group it stays a `bad_response` with the text
+`Gemini: Antwort abgeschnitten (finishReason=MAX_TOKENS)`.
 
 ## Rules the `llm` answer leaves out (#97)
 

@@ -38,3 +38,22 @@ def blocked_finding(
         confidence=None,
         decision=None if decision is None else dict(decision),
     )
+
+
+def unanalysed_finding(group: AlertGroup, *, provider: str) -> Finding:
+    """The finding for `group`, which was not looked at because the search for the blocked
+    group of its batch ran out of requests (it need not be the blocked one itself)."""
+    suffix = texts.title_suffix(group["count"])
+    room = TITLE_MAX - len(texts.UNANALYSED_TITLE_PREFIX) - len(suffix)
+    return Finding(
+        title=texts.UNANALYSED_TITLE_PREFIX + clean_text(texts.title_base(group), room) + suffix,
+        severity=severity_for_level(group["max_level"]),
+        description=clean_text(
+            texts.unanalysed_description(group, provider=provider), TEXT_MAX, multiline=True
+        ),
+        recommendation=texts.UNANALYSED_RECOMMENDATION,
+        affected_agents=tuple(group["agents"]),
+        rule_ids=(group["rule_id"],),
+        confidence=None,
+        decision=None,
+    )

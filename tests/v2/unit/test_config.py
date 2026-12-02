@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import stat
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from urllib3.util import parse_url
 
 from v2.helpers import RecordingEnv
 from wazuh_ai_analyzer.config import (
@@ -19,6 +21,7 @@ from wazuh_ai_analyzer.config import (
     load_config,
     parse_decision_thresholds,
 )
+from wazuh_ai_analyzer.logging_setup import RedactSecrets
 
 ROOT = Path(__file__).resolve().parents[3]
 posix_only = pytest.mark.skipif(os.name != "posix", reason="needs POSIX owners and modes")
@@ -506,9 +509,55 @@ def test_gemini_proxy_is_an_explicit_secret_url() -> None:
         "http://pro xy.example",
         "http://proxy.example:3128/\x00",
         "http://" + "a" * 600,
+        "http://proxy.example:3128@",  # a user name, no host
+        "http://exa\\mple:3128",  # urlsplit and urllib3 disagree about the host
+        "http://pro<xy>.example:3128",
+        "http://[v1.x]:3128",
     ],
 )
 def test_invalid_gemini_proxy_is_rejected_without_echoing_it(raw: str) -> None:
     with pytest.raises(ConfigError, match="GEMINI_PROXY") as info:
         load_config({"GEMINI_PROXY": raw})
     assert raw not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "http://proxy.example:3128",
+        "https://Proxy.Example",
+        "http://10.0.0.5:8080",
+        "http://[::1]:3128",
+        "http://[fe80::1%25eth0]:3128",
+        "http://proxy_1.lan:3128",
+        "http://user:p%40ss@proxy.example:3128/",
+    ],
+)
+def test_valid_gemini_proxies_parse_for_urllib3_too(raw: str) -> None:
+    config = load_config({"GEMINI_PROXY": raw})
+    assert config.gemini.proxy is not None
+    parse_url(config.gemini.proxy.reveal())  # what requests does at the first request
+
+
+def test_the_proxy_credentials_are_part_of_the_redaction() -> None:
+    url = "http://svc-user:p%40ss-word-9@proxy.example:3128"
+    values = load_config({"GEMINI_PROXY": url}).secret_values()
+    basic = base64.b64encode(b"svc-user:p@ss-word-9").decode()
+    for needle in (
+        url,
+        "svc-user",
+        "p%40ss-word-9",
+        "p@ss-word-9",
+        "svc-user:p@ss-word-9",
+        basic,
+    ):
+        assert needle in values
+    scrub = RedactSecrets(values).scrub
+    assert "svc-user" not in scrub(f"407 from {url}; user svc-user")
+    assert "p@ss-word-9" not in scrub("password p@ss-word-9")
+    assert basic not in scrub(f"Proxy-Authorization: Basic {basic}")
+
+
+def test_a_proxy_without_credentials_adds_only_the_url() -> None:
+    url = "http://proxy.example:3128"
+    assert load_config({"GEMINI_PROXY": url}).secret_values() == (url,)

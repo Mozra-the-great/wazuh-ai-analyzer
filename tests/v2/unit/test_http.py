@@ -348,3 +348,55 @@ def test_the_backends_class_a_cut_body_as_transient() -> None:
         with pytest.raises(BackendFailure) as info:
             b.analyse(GROUPS, CONTEXT)
         assert info.value.kind == "transient"
+
+
+def test_a_peer_that_drips_the_headers_hits_the_total_deadline(
+    serve: Callable[[Handler], Server],
+) -> None:
+    def drip_headers(h: http.server.BaseHTTPRequestHandler) -> None:
+        # Not even the status line is complete; every byte arrives well within the read
+        # timeout, so only a deadline over the whole exchange can end this.
+        try:
+            for byte in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 400:
+                h.wfile.write(bytes([byte]))
+                h.wfile.flush()
+                time.sleep(0.05)
+        except OSError:
+            pass
+
+    server = serve(drip_headers)
+    started = time.monotonic()
+    with pytest.raises(requests.Timeout, match="deadline"):
+        make_post()(server.url, json={}, headers={}, timeout=0.6)
+    assert time.monotonic() - started < 3
+
+
+def test_the_watchdog_does_not_disturb_a_quick_exchange(
+    serve: Callable[[Handler], Server],
+) -> None:
+    server = serve(lambda h: reply(h, b'{"ok": true}'))
+    post = make_post()
+    for _ in range(3):
+        assert post(server.url, json={}, headers={}, timeout=5).json() == {"ok": True}
+    # the timers are cancelled, not left to run for the whole deadline
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and any(
+        isinstance(t, threading.Timer) and t.is_alive() for t in threading.enumerate()
+    ):
+        time.sleep(0.02)
+    assert not any(isinstance(t, threading.Timer) and t.is_alive() for t in threading.enumerate())
+
+
+def test_the_watchdog_also_covers_a_proxy(serve: Callable[[Handler], Server]) -> None:
+    def drip_headers(h: http.server.BaseHTTPRequestHandler) -> None:
+        try:
+            for byte in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 400:
+                h.wfile.write(bytes([byte]))
+                h.wfile.flush()
+                time.sleep(0.05)
+        except OSError:
+            pass
+
+    proxy = serve(drip_headers)
+    with pytest.raises(requests.Timeout, match="deadline"):
+        make_post(proxy=proxy.url)("http://api.invalid/v1/x", json={}, headers={}, timeout=0.6)

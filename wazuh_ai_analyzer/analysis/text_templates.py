@@ -24,6 +24,7 @@ SOURCES_SHOWN: Final = 3
 RULES_SHOWN: Final = 5
 
 BLOCKED_TITLE_PREFIX: Final = "Nicht analysierbar (vom Anbieter blockiert): "
+UNANALYSED_TITLE_PREFIX: Final = "Nicht analysiert (Anfragelimit nach Blockade): "
 
 RUBRIC_LABELS: Final[Mapping[str, str]] = {
     "needs_action_now": "Sofortiger Handlungsbedarf",
@@ -105,9 +106,23 @@ def blocked_description(group: AlertGroup, code: str, *, provider: str = PROVIDE
     return "\n".join(lines)
 
 
+def unanalysed_description(group: AlertGroup, *, provider: str = PROVIDER) -> str:
+    lines = _facts(group)
+    lines.append(
+        f"{provider} hat diese Gruppe nicht einzeln ausgewertet: eine Anfrage mit dieser Gruppe"
+        " wurde vom Anbieter blockiert, und die Suche nach der blockierten Gruppe wurde nach dem"
+        " Limit der Anfragen je Batch beendet. Die Einstufung folgt deshalb nur dem Wazuh-Level."
+    )
+    return "\n".join(lines)
+
+
 BLOCKED_RECOMMENDATION: Final = (
     "Die Alerts dieser Regel manuell prüfen: sie wurden vom Anbieter blockiert und"
     " nicht automatisch bewertet."
+)
+UNANALYSED_RECOMMENDATION: Final = (
+    "Die Alerts dieser Regel manuell prüfen: sie wurden nicht einzeln automatisch bewertet,"
+    " weil eine Anfrage des Batches vom Anbieter blockiert wurde."
 )
 
 
