@@ -723,9 +723,9 @@ types-requests==2.33.0.20261030 \
     --hash=sha256:06cfc2e92399bf46eda78a65cd0e2203d29ebbeede78b4ab0a5922f749ce1492 \
     --hash=sha256:42d75eb02ed0f8220904c8fc08d3129742e7fce42fd5cf706395c8bb4c0ad990
     # via -r requirements-lint.in
-types-waitress==3.0.1.20261122 \
-    --hash=sha256:063dd77cc06add8d0a70e66b1eaa20967aed0266254963e9c3bef36ac3fdb706 \
-    --hash=sha256:fc5a9765ae171db0e37b9b20d3ba0459a4ede879652ad898b4a7ecd0db5a4f73
+types-waitress==3.0.1.20261202 \
+    --hash=sha256:c17f5af6a519bb040c669f7ad13d2f8d42551a32013f43d363b6fcc8a8b52845 \
+    --hash=sha256:fe0166045f002eeb2af6951af5b17b7b9f88897891090ec031a53d0baa6921a3
     # via -r requirements-lint.in
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
