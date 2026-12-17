@@ -12,7 +12,8 @@ Alert fields can be worded by an attacker. They reach the model only as data:
   whitelisted, text is cleaned and capped, and findings may only name agents and
   rule ids that were in the batch.
 
-The texts are German, like the dashboard, and word for word those of `analyzer.py`.
+The texts are German, like the dashboard, and were taken over word for word from the
+former `analyzer.py` (removed after v2.2.0, #91).
 """
 
 from __future__ import annotations
@@ -94,7 +95,7 @@ Sortiere findings nach Schwere (kritischstes zuerst).\
 UNKNOWN_TITLE: Final = "Unbekanntes Finding"
 
 # Appended to the prompt only for the kinds of facts the batch contains (#118-#120), so a
-# batch without facts gets exactly the prompt of `analyzer.py`. The facts are data like
+# batch without facts gets exactly the base prompt. The facts are data like
 # everything else in the block; the notes are instructions and sit outside of it.
 FACTS_NOTE_HEAD: Final = (
     'Hinweise zu "facts" in den Alert-Gruppen (Beobachtungen aus Syscheck, dpkg-Log und'
@@ -223,7 +224,7 @@ def validate_result(result: object, groups: Sequence[object] = ()) -> ValidatedA
     returns only the expected keys: enums are whitelisted, text is cleaned and
     bounded, and `affected_agents` / `rule_ids` may only name agents and rules that
     were in the batch, so injected text can neither invent entries nor smuggle
-    structure. The error texts end up in `last_error` and match `analyzer.py`.
+    structure. The error texts end up in `last_error`.
     """
     if not isinstance(result, dict):
         raise ValueError(f"JSON-Objekt erwartet, {type(result).__name__} erhalten")

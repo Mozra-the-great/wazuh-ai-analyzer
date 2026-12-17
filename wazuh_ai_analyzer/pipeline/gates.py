@@ -7,7 +7,7 @@
                   Per-batch backoff alone is not enough: after a long outage every
                   parked batch would probe the API on its own schedule.
 
-`as_dict()` of both is what `/api/stats` shows; the keys are those of `analyzer.py`.
+`as_dict()` of both is what `/api/stats` shows; the keys are those of the former `analyzer.py`.
 """
 
 from __future__ import annotations

@@ -26,7 +26,7 @@ Rules that hold for every check:
 
 `ingest/sanitize.group_alerts` adds a `facts` list (at most 60, plus `facts_more` for
 the number that did not fit) to the groups of three alert families. Groups of all other
-alerts are exactly the groups of `analyzer.py`. Every value is whitelisted or cleaned;
+alerts are exactly the groups of the former `analyzer.py` (removed after v2.2.0). Every value is whitelisted or cleaned;
 the facts are stored in `batches.raw_groups` and read back through `sanitize_group`.
 
 | kind | source | fields |
@@ -116,8 +116,9 @@ it trades fewer alerts for a continuing attack that is reported once.
 ## Prompt
 
 For batches with facts the LLM prompt gets the matching notes after the data block (so
-the model rates correctly in the first place). A batch without facts gets the prompt of
-`analyzer.py` unchanged.
+the model rates correctly in the first place). A batch without facts gets the base prompt
+(`analysis/prompt.py`), which was taken over word for word from the former `analyzer.py`
+(removed after v2.2.0; the comparison test went with it, the prompt is not a frozen interface).
 
 ## History
 

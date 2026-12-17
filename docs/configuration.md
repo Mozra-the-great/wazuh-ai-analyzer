@@ -67,7 +67,7 @@ without following a symlink, its owner must be the service user or root and it m
 access (`mode & 0007 == 0`), and the file is opened relative to it.
 `GEMINI_API_KEY_FILE` always keeps the strict rule above.
 
-Without any key the service still starts (as `analyzer.py` does) and the dashboard shows
+Without any key the service still starts (as the former `analyzer.py` did) and the dashboard shows
 "no key". `check-config --require-api-key` fails in that case.
 
 Configure your own API key and check your provider's terms for how you use it.

@@ -1,7 +1,7 @@
 """Typed, strictly validated configuration.
 
 One frozen `Config` is built from the environment once, at startup. Every
-environment variable of the legacy `analyzer.py` keeps its name and default (C1),
+environment variable of the former `analyzer.py` keeps its name and default (C1),
 so existing env files work unchanged. The exceptions are listed in
 `docs/configuration.md`.
 
@@ -39,7 +39,7 @@ from urllib3.util import parse_url
 from .secret import Secret, SecretFileError, read_secret_file
 from .storage.contract import ANALYSIS_MODES, SEVERITIES, AnalysisMode
 
-# Variable names that are new in the rewrite (everything else exists in analyzer.py).
+# Variable names that are new in the rewrite (everything else existed in the former analyzer.py).
 ENV_ANALYSIS_MODE: Final = "ANALYSIS_MODE"
 ENV_DECISION_MODEL: Final = "DECISION_MODEL"
 ENV_DECISION_THRESHOLDS: Final = "DECISION_THRESHOLDS"

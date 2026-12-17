@@ -1,6 +1,6 @@
 """The running service: startup order, thread supervision and a clean stop.
 
-Startup order (that of `analyzer.py`):
+Startup order (that of the former `analyzer.py`):
 
 0. the instance lock (`<data dir>/.lock`): a second service on the same data
    directory exits with an error before it touches anything;
