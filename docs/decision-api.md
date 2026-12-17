@@ -41,9 +41,13 @@ Read on 2026-11-26 from the official pages (Gemini Developer API only, not Verte
 - Data retention for this API. Check the terms of your provider for the key you configure.
 
 The analyzer treats everything undocumented defensively: a 429 uses `Retry-After` when
-present and otherwise the same waits as `llm` mode (an hour when the text names a daily or
-quota limit, 65 seconds otherwise); a 5xx is `transient`; a 400 that mentions the API key or
-a failed precondition is `config`; any other 400 is `permanent`.
+present and otherwise the same waits as `llm` mode. Those read the body's `error.details`
+first: a `google.rpc.QuotaFailure` whose `quotaId` names a per-day limit waits at least an
+hour, one that names a per-minute limit waits the `google.rpc.RetryInfo` `retryDelay`
+(at least 1 second, at most a day) or 65 seconds. Without usable details the text decides:
+explicit per-minute wording waits like a per-minute limit, any other mention of a daily
+or quota limit waits an hour, anything else 65 seconds. A 5xx is `transient`; a 400 that
+mentions the API key or a failed precondition is `config`; any other 400 is `permanent`.
 `python -m wazuh_ai_analyzer probe-decision` records the real answers (below).
 
 ## How a batch is analysed

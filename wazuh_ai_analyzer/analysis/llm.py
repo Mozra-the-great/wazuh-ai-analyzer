@@ -52,10 +52,22 @@ log = logging.getLogger(__name__)
 API_BASE: Final = "https://generativelanguage.googleapis.com/v1beta/models"
 REQUEST_TIMEOUT: Final = 90.0  # seconds; STALE_ANALYZING_SECONDS must stay well above it
 RETRY_AFTER_MAX: Final = 86400.0
-# Without a Retry-After header: a daily quota waits an hour, a per-minute limit 65 s.
+# Without a Retry-After header: a daily quota waits an hour, a per-minute limit 65 s
+# (or the `RetryInfo.retryDelay` of the 429 body, at least `RETRY_DELAY_MIN`).
 DAILY_QUOTA_WAIT: Final = 3600.0
 MINUTE_QUOTA_WAIT: Final = 65.0
+RETRY_DELAY_MIN: Final = 1.0  # a near-zero `retryDelay` must not cause back-to-back retries
+# Last resort when the 429 body names no limit: words that hint at a daily quota, and
+# wording that clearly names the window. "quota" alone is ambiguous (#149): the provider's
+# per-minute message contains it too, so explicit per-minute wording wins over it.
 _DAILY_QUOTA_WORDS: Final = ("quota", "day", "exhausted")
+_DAILY_TEXT: Final = ("per day", "per-day", "daily")
+_MINUTE_TEXT: Final = ("per minute", "per-minute")
+# `@type` suffixes of the structured details of a 429 body (google.rpc error model).
+_RETRY_INFO_TYPE: Final = "google.rpc.RetryInfo"
+_QUOTA_FAILURE_TYPE: Final = "google.rpc.QuotaFailure"
+# A protobuf Duration in JSON: decimal seconds with an "s" suffix ("35s", "35.5s").
+_DURATION: Final = re.compile(r"([0-9]{1,9}(?:\.[0-9]{1,9})?)s")
 # Security logs are "harmful" by nature (attack payloads, exploit strings, abusive user
 # names), so the provider's adjustable safety filters are switched off: a block would hide
 # exactly the batches that matter (#97). What the provider still refuses (prohibited
@@ -120,14 +132,83 @@ def quota_message(resp: HttpResponse, scrub: Callable[[str], str]) -> str:
     return scrub(str(message))
 
 
+@dataclass(frozen=True)
+class QuotaDetails:
+    """What the structured details of a 429 body say; malformed details count as absent."""
+
+    retry_delay: float = 0.0  # seconds from `RetryInfo.retryDelay`, 0 if absent or unusable
+    per_day: bool = False  # a `QuotaFailure` violation names a per-day limit
+    per_minute: bool = False  # a `QuotaFailure` violation names a per-minute limit
+
+
+def retry_delay_seconds(value: object) -> float:
+    """A `RetryInfo.retryDelay` ("35s") in seconds: at least `RETRY_DELAY_MIN`, capped
+    like `Retry-After`; 0 if it is not a positive duration."""
+    parsed = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    seconds = float(parsed.group(1)) if parsed else 0.0
+    if seconds <= 0:
+        return 0.0
+    return min(max(seconds, RETRY_DELAY_MIN), RETRY_AFTER_MAX)
+
+
+def quota_details(resp: HttpResponse) -> QuotaDetails:
+    """The `RetryInfo` and `QuotaFailure` details of a 429 body (`error.details`)."""
+    try:
+        body = resp.json()
+    except Exception:
+        return QuotaDetails()
+    error = body.get("error") if isinstance(body, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, list):
+        return QuotaDetails()
+    delay, per_day, per_minute = 0.0, False, False
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        kind = str(detail.get("@type", "")).rsplit("/", 1)[-1]
+        if kind == _RETRY_INFO_TYPE:
+            delay = max(delay, retry_delay_seconds(detail.get("retryDelay")))
+        elif kind == _QUOTA_FAILURE_TYPE:
+            violations = detail.get("violations")
+            for violation in violations if isinstance(violations, list) else ():
+                quota_id = violation.get("quotaId") if isinstance(violation, dict) else None
+                lowered = quota_id.lower() if isinstance(quota_id, str) else ""
+                per_day = per_day or "perday" in lowered
+                per_minute = per_minute or "perminute" in lowered
+    return QuotaDetails(delay, per_day, per_minute)
+
+
+def quota_wait(resp: HttpResponse, message: str) -> float:
+    """The wait after a 429 without `Retry-After` (#149).
+
+    The limit is named by the body's `QuotaFailure` ids first and by the message text
+    only as a last resort; an unclear 429 counts as daily. A daily limit waits at least
+    `DAILY_QUOTA_WAIT` (a daily 429 may carry a short `retryDelay` too), a per-minute
+    limit waits the `retryDelay`, else `MINUTE_QUOTA_WAIT`.
+    """
+    details = quota_details(resp)
+    lowered = message.lower()
+    says_daily = any(word in lowered for word in _DAILY_TEXT)
+    if details.per_day:
+        daily = True
+    elif details.per_minute:
+        daily = says_daily  # a per-minute id; explicit daily wording still wins (longer wait)
+    else:
+        hints_daily = any(word in lowered for word in _DAILY_QUOTA_WORDS)
+        says_minute = any(word in lowered for word in _MINUTE_TEXT)
+        daily = says_daily or (hints_daily and not says_minute)
+    if daily:
+        return max(DAILY_QUOTA_WAIT, details.retry_delay)
+    return details.retry_delay or MINUTE_QUOTA_WAIT
+
+
 def quota_failure(resp: HttpResponse, scrub: Callable[[str], str]) -> BackendFailure:
-    """A 429 as a `quota` failure: the wait is `Retry-After`, else a day's or a minute's worth."""
+    """A 429 as a `quota` failure: the wait is `Retry-After`, else from the body's details
+    or its text (`quota_wait`)."""
     retry_after = retry_after_seconds(resp)
     message = quota_message(resp, scrub)
     if retry_after <= 0:
-        lowered = message.lower()
-        daily = any(word in lowered for word in _DAILY_QUOTA_WORDS)
-        retry_after = DAILY_QUOTA_WAIT if daily else MINUTE_QUOTA_WAIT
+        retry_after = quota_wait(resp, message)
     return BackendFailure("quota", message, retry_after)
 
 
