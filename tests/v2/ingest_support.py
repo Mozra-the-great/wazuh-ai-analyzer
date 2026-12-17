@@ -46,7 +46,7 @@ def alert(n: int, level: int = 7) -> dict[str, Any]:
         "timestamp": "2026-10-07T10:00:00.000+0000",
         "id": f"evt-{n}",
         "rule": {"id": "5710", "level": level, "description": "sshd"},
-        "agent": {"name": "ct100"},
+        "agent": {"name": "agent-01"},
         "location": "journald",
         "full_log": f"evt-{n}",
     }

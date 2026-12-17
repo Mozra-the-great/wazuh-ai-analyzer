@@ -1,6 +1,6 @@
 """The frozen schema and value contract (R1, R2, R6, C2).
 
-If one of these tests has to change, an external reader (the homelab exporter) is
+If one of these tests has to change, an external reader (a metrics exporter) is
 affected. Change the contract only by adding to it.
 """
 

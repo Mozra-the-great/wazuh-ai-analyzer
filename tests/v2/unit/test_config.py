@@ -156,7 +156,7 @@ VALID: list[tuple[str, str, Getter, Any]] = [
     ("GEMINI_MODEL", "gemini-2.5-flash", lambda c: c.gemini.model, "gemini-2.5-flash"),
     ("GEMINI_TEMPERATURE", "1", lambda c: c.gemini.temperature, 1.0),
     ("GEMINI_CONCURRENCY", "4", lambda c: c.gemini.concurrency, 4),
-    ("INFRA_CONTEXT", "Proxmox homelab", lambda c: c.gemini.infra_context, "Proxmox homelab"),
+    ("INFRA_CONTEXT", "Example lab", lambda c: c.gemini.infra_context, "Example lab"),
     ("RETRY_BASE_DELAY", "0.5", lambda c: c.retry.base_delay, 0.5),
     ("RETRY_MAX_AGE_HOURS", "1e1", lambda c: c.retry.max_age_hours, 10.0),
     ("RETENTION_DAYS", "180", lambda c: c.retention.days, 180.0),
@@ -275,7 +275,7 @@ def test_a_proxy_in_front_is_fine_on_a_loopback_bind(host: str) -> None:
     assert config.web.trusted_proxy_hops == 1
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.0.10", "::", "dashboard.internal"])  # noqa: S104
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.10", "::", "dashboard.internal"])  # noqa: S104
 def test_trusted_proxy_hops_need_a_loopback_bind_or_proxy_addresses(host: str) -> None:
     with pytest.raises(ConfigError, match="TRUSTED_PROXY_HOPS") as info:
         load_config({"TRUSTED_PROXY_HOPS": "1", "LISTEN_HOST": host})
@@ -288,12 +288,12 @@ def test_trusted_proxy_addresses_allow_a_public_bind() -> None:
     config = load_config(
         {
             "TRUSTED_PROXY_HOPS": "1",
-            "LISTEN_HOST": "192.168.0.10",
-            "TRUSTED_PROXY_ADDRESSES": " 192.168.0.5 , 10.0.0.0/8,::1 ",
+            "LISTEN_HOST": "192.0.2.10",
+            "TRUSTED_PROXY_ADDRESSES": " 192.0.2.5 , 10.0.0.0/8,::1 ",
         }
     )
     assert [str(n) for n in config.web.trusted_proxy_addresses] == [
-        "192.168.0.5/32",
+        "192.0.2.5/32",
         "10.0.0.0/8",
         "::1/128",
     ]

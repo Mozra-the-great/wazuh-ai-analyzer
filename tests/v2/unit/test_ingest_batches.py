@@ -95,7 +95,7 @@ def test_failed_store_restarts_the_window_but_keeps_the_alerts() -> None:
 def test_writer_stores_an_analyzing_batch_with_sanitised_groups(repo: Repository) -> None:
     alerts: list[dict[str, Any]] = [
         {"rule": {"id": "5710", "level": 7, "description": "sshd"}, "full_log": "x\x00y"},
-        {"rule": {"id": "5710", "level": 9}, "agent": {"name": "ct100"}},
+        {"rule": {"id": "5710", "level": 9}, "agent": {"name": "agent-01"}},
         {"rule": {"id": "31100", "level": 12}},
     ]
     stored = BatchWriter(repo).store(alerts, "live")

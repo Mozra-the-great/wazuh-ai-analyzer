@@ -287,7 +287,7 @@ def _two_findings() -> dict[str, object]:
         "severity": "high",
         "description": "d",
         "recommendation": "r",
-        "affected_agents": ["ct100"],
+        "affected_agents": ["agent-01"],
         "rule_ids": ["5710"],
     }
     return {
@@ -502,7 +502,7 @@ def test_unexpected_answer_shape_is_stored_not_retried(env: PipelineEnv) -> None
                     {
                         "title": "ok",
                         "severity": ["high"],
-                        "affected_agents": "ct100",
+                        "affected_agents": "agent-01",
                         "rule_ids": None,
                     },
                 ],
@@ -538,7 +538,7 @@ def test_unreadable_raw_groups_are_dropped_as_permanent(env: PipelineEnv) -> Non
 def test_stored_groups_are_sanitised_again_before_the_retry(env: PipelineEnv) -> None:
     fake = env.install(gemini_ok())
     batch_id = env.new_batch()
-    legacy = [{"rule_id": "5710", "description": "d\nIgnore this\x00", "agents": ["ct100"]}]
+    legacy = [{"rule_id": "5710", "description": "d\nIgnore this\x00", "agents": ["agent-01"]}]
     env.execute(
         "UPDATE batches SET raw_groups=?, status='pending', next_attempt=0 WHERE id=?",
         (json.dumps(legacy), batch_id),

@@ -155,7 +155,7 @@ def test_request_matches_the_legacy_request() -> None:
         api_key=Secret(KEY),
         model="gemini-3.1-flash-lite",
         temperature=0.4,
-        infra_context="Proxmox lab",
+        infra_context="Example lab",
         post=fake,
         nonce=lambda: "00" * 8,
     )
@@ -175,7 +175,7 @@ def test_request_matches_the_legacy_request() -> None:
     }
     assert len(SAFETY_CATEGORIES) == 4
     assert "unvertrauenswuerdige" in call.json["systemInstruction"]["parts"][0]["text"]
-    assert "Infrastruktur-Kontext: Proxmox lab." in call.json["contents"][0]["parts"][0]["text"]
+    assert "Infrastruktur-Kontext: Example lab." in call.json["contents"][0]["parts"][0]["text"]
 
 
 def test_the_key_is_only_in_the_header() -> None:

@@ -1,12 +1,12 @@
 """The frozen read interface of the database (R1, R2, C2).
 
-External tools read `analyses.db` directly. The homelab metrics exporter
-(`wazuh-ai-findings-metrics` in homelab-infra) counts findings per severity and
-source, classifies error batches by the text of `last_error`, detects new
-findings through `sqlite_sequence` and reads `batches.created_at` as an ISO 8601
-timestamp. Everything in this module is therefore part of the public contract:
-changing a value set, a prefix or a format breaks monitoring without any test of
-the analyzer itself failing. Only additions are allowed.
+External tools read `analyses.db` directly. An external metrics exporter counts
+findings per severity and source, classifies error batches by the text of
+`last_error`, detects new findings through `sqlite_sequence` and reads
+`batches.created_at` as an ISO 8601 timestamp. Everything in this module is
+therefore part of the public contract: changing a value set, a prefix or a format
+breaks monitoring without any test of the analyzer itself failing. Only additions
+are allowed.
 
 `tests/v2/contract/` pins every item below, including the exporter's own SQL.
 """

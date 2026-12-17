@@ -102,8 +102,8 @@ left open and why:
 | `RootDirectory=`/`RootImage=` | 0.1 | the venv lives in the host's `/opt` |
 | `DeviceAllow=` | 0.1 | systemd's own default entry |
 
-The Debian 12 host (systemd 252) is scored with its own list of checks; measure it once on CT111 in the
-rollout (P8) and note the value in the rollout record.
+The Debian 12 host (systemd 252) is scored with its own list of checks; measure it once on the
+target host in the rollout (P8) and note the value in the rollout record.
 
 ### Presentation of the credential
 
@@ -123,5 +123,5 @@ path is exercised against the real systemd on every build.
 `ProtectControlGroups`, `ProtectClock`, `ProtectProc`, `ProcSubset`). The seccomp-based and
 capability-based options need none and stay on. This list comes from what systemd documents for these
 options; it has not been run in an unprivileged container yet (CI has none), so the rollout checks it on
-a test container and corrects the drop-in if systemd names another option. CT111 itself is a privileged
-container and starts with the full unit unless the rollout shows otherwise.
+a test container and corrects the drop-in if systemd names another option. A privileged
+container starts with the full unit unless the rollout shows otherwise.

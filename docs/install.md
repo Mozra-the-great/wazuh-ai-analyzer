@@ -266,8 +266,8 @@ drop-in and report it. A privileged container or a VM does not need the drop-in.
 systemd-analyze security wazuh-ai-analyzer.service --no-pager
 ```
 
-What the service sees of Wazuh (needs the running service; works in a privileged container such as
-CT111 and on a VM):
+What the service sees of Wazuh (needs the running service; works in a privileged container and on
+a VM):
 
 ```sh
 pid=$(systemctl show -p MainPID --value wazuh-ai-analyzer)

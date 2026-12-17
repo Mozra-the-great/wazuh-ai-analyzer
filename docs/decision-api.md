@@ -116,8 +116,8 @@ sudo systemd-run --quiet --pipe --wait --collect \
 
 ### Results of the first real calls (2026-11-26)
 
-Release `2.0.0-rc.1`, shadow instance on the homelab Wazuh manager (Debian 12,
-free tier of the same Gemini project that serves `llm` mode), model `gemini-decision-1`,
+Release `2.0.0-rc.1`, shadow instance on a Debian 12 Wazuh manager
+(free tier of the same Gemini project that serves `llm` mode), model `gemini-decision-1`,
 the five questions of `decisions/v1.json` (`decision_version` `1-fbd930b4635b`).
 
 | Call | Result |

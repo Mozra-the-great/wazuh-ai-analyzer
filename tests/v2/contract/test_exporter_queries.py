@@ -1,4 +1,4 @@
-"""The homelab exporter's queries against databases written by the new code (R1, R2, C2)."""
+"""The external exporter's queries against databases written by the new code (R1, R2, C2)."""
 
 from __future__ import annotations
 

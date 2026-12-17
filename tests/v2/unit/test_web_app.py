@@ -606,7 +606,7 @@ def test_findings_list_returns_the_legacy_keys_and_the_additive_ones(web: WebEnv
     finding = data["findings"][0]
     assert finding["title"] == "SSH brute force"
     assert finding["source"] == "live"
-    assert finding["affected_agents"] == ["ct100"]
+    assert finding["affected_agents"] == ["agent-01"]
     assert finding["rule_ids"] == ["5710"]
     assert finding["confidence"] == 0.8
     assert finding["mode"] == "llm"

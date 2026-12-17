@@ -26,7 +26,7 @@ def group(
     level: int = 5,
     count: int = 14,
     description: str = "sshd: attempt to login using a non-existent user",
-    agents: tuple[str, ...] = ("ct100",),
+    agents: tuple[str, ...] = ("agent-01",),
     log: str = "Failed password for invalid user admin from 203.0.113.7",
 ) -> AlertGroup:
     return sanitize_group(

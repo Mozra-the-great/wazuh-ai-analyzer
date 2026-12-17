@@ -5,10 +5,10 @@ Python service: reads Wazuh `alerts.json`, batches alerts, has Gemini analyse th
 stores the result in SQLite and serves a login-protected dashboard.
 
 ## Where changes land
-Analyzer changes are made and tracked **in this repo** (issues/PRs here). The
-homelab (`Mozra-the-great/homelab-infra`) only **pins a commit** of this repo; it
-never carries analyzer code. A change to `analyzer.py`, `static/index.html` or
-`requirements.txt` therefore reaches the hosts only when that pin is bumped there.
+Analyzer changes are made and tracked **in this repo** (issues/PRs here).
+Deployments pin a released tag or commit of this repo and carry no analyzer code of
+their own. A change to `analyzer.py`, `static/index.html` or `requirements.txt`
+therefore reaches a deployment only when its pin is bumped.
 CI-only changes (workflows, lint config, tests) need no pin bump.
 
 ## Stack
@@ -97,7 +97,7 @@ adds `colorama`, which has to be removed by hand. `requirements-test.in` lists
   `pytest (3.10)` was replaced by `pytest (3.11)` on 2026-11-26 (Python 3.10 dropped).
   A new check becomes required only after it has been green on `main`.
   `claude-review` is not required yet; add it once `CLAUDE_CODE_OAUTH_TOKEN` is set.
-- **The database schema is a public read interface** (the homelab exporter reads
+- **The database schema is a public read interface** (an external metrics exporter reads
   `batches`, `findings`, `sqlite_sequence` and the German `last_error` prefixes). Only
   additive changes, and every change goes through `storage/contract.py` and
   `tests/v2/contract/`. The legacy analyzer must keep working on a migrated database

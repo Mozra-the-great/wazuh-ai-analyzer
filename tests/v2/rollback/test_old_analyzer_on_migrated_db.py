@@ -34,7 +34,7 @@ RESULT = {
             "severity": "high",
             "description": "d",
             "recommendation": "r",
-            "affected_agents": ["ct100"],
+            "affected_agents": ["agent-01"],
             "rule_ids": ["5710"],
         }
     ],

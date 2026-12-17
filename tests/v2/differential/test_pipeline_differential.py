@@ -7,7 +7,7 @@ lock-stepped fake clocks with the backoff jitter fixed, so the result must be
 identical: the same `batches` and `findings` rows (status, attempts, next_attempt,
 first_error_at, `last_error` word for word, bad_responses), the same runtime
 counters, the same quota/upstream status and the same HTTP requests (up to the
-per-request nonce). Finally the homelab exporter's SQL must read the same numbers
+per-request nonce). Finally the external exporter's SQL must read the same numbers
 from both databases.
 """
 
@@ -77,7 +77,7 @@ def ok(findings: list[dict[str, Any]] | None = None, **extra: object) -> FakeRes
                 "severity": "medium",
                 "description": "d",
                 "recommendation": "1. r",
-                "affected_agents": ["ct100", "invented"],
+                "affected_agents": ["agent-01", "invented"],
                 "rule_ids": ["5710", "9999"],
             }
         ],
@@ -112,7 +112,7 @@ MANIPULATED = gemini_ok(
                 "severity": "banana",
                 "description": "line1\n\n\n\nline2",
                 "recommendation": "r",
-                "affected_agents": ["ct100", "attacker", {"x": 1}],
+                "affected_agents": ["agent-01", "attacker", {"x": 1}],
                 "rule_ids": [5710, None, "510"],
             },
             {"title": "rootkit?", "severity": "low", "rule_ids": ["510"]},

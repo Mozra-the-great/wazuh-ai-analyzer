@@ -152,8 +152,8 @@ systemctl restart wazuh-ai-analyzer
 ### Infra-Kontext Beispiele
 
 ```bash
-# Homelab mit Proxmox und VPN:
-INFRA_CONTEXT="Proxmox homelab with LXC containers, Oracle Cloud VPS, Tailscale VPN, Nginx reverse proxy, fail2ban"
+# Mehrere Server mit VPN:
+INFRA_CONTEXT="Small self-hosted lab with Linux containers, a cloud VPS, a site-to-site VPN, Nginx reverse proxy, fail2ban"
 
 # Einfacher VPS:
 INFRA_CONTEXT="Ubuntu VPS with Docker, Nginx, and UFW firewall"

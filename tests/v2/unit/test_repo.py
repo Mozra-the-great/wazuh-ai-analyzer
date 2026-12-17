@@ -19,7 +19,7 @@ def finding(**overrides: Any) -> NewFinding:
         "severity": "high",
         "description": "many failed logins",
         "recommendation": "block the source",
-        "affected_agents": ("ct100",),
+        "affected_agents": ("agent-01",),
         "rule_ids": ("5710",),
     }
     values.update(overrides)
@@ -94,7 +94,7 @@ def test_complete_batch_stores_findings_and_clears_retry_state(repo: Repository)
     assert (batch.next_attempt, batch.last_error, batch.attempts) == (None, None, 2)
     stored = repo.findings_for_batch(batch_id)
     assert [f.title for f in stored] == ["SSH brute force", "Second"]
-    assert stored[0].affected_agents == ["ct100"]
+    assert stored[0].affected_agents == ["agent-01"]
     assert stored[0].rule_ids == ["5710"]
     assert (stored[0].confidence, stored[0].decision) == (None, None)
 
