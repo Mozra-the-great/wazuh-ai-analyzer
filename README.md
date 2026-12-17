@@ -1,7 +1,5 @@
 # 🛡️ Wazuh AI Analyzer
 
-**powered by Aeterna™** · Erstellt mithilfe von KI (Claude by Anthropic)
-
 > ⚠️ **Sicherheitshinweis:** Das Dashboard zeigt eine priorisierte Liste deiner Sicherheitsschwachstellen inklusive betroffener Systeme. Exponiere es **niemals direkt ins Internet** ohne Authentifizierung.
 > Betreibe es hinter einem SSH-Tunnel, VPN oder einem Reverse Proxy mit HTTPS.
 > Das integrierte Login (Benutzername + Passwort) schützt den Zugriff – stelle trotzdem sicher, dass der Port nicht öffentlich erreichbar ist.
