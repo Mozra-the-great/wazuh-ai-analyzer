@@ -1,9 +1,6 @@
 * text=auto eol=lf
 
-# These files are verified against checksums.sha256 (install.sh, CI lint job).
-# A CRLF checkout (core.autocrlf on Windows) would change their sha256, so pin LF.
-analyzer.py text eol=lf
-static/index.html text eol=lf
+# Shell scripts and the hash-pinned requirements keep LF even in a CRLF checkout
+# (core.autocrlf on Windows): a CRLF script does not run on the target host.
 requirements.txt text eol=lf
-checksums.sha256 text eol=lf
 *.sh text eol=lf

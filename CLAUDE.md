@@ -6,29 +6,25 @@ stores the result in SQLite and serves a login-protected dashboard.
 
 ## Where changes land
 Analyzer changes are made and tracked **in this repo** (issues/PRs here).
-Deployments pin a released tag or commit of this repo and carry no analyzer code of
-their own. A change to `analyzer.py`, `static/index.html` or `requirements.txt`
-therefore reaches a deployment only when its pin is bumped.
-CI-only changes (workflows, lint config, tests) need no pin bump.
+Deployments install a release tarball of this repo and carry no analyzer code of
+their own. A change to the service reaches a deployment only with a new release.
+CI-only changes (workflows, lint config, tests) need no release.
 
 ## Stack
-Legacy service (`analyzer.py`): Python 3.11+ (3.10 is no longer tested), Flask + requests + werkzeug (the rewrite adds
-waitress), SQLite (WAL),
-vanilla-JS frontend, installed as a systemd service by `install.sh`. Docs and code comments
-are German (README, scripts); keep that in existing files.
-
-Rewrite (epic #81, package `wazuh_ai_analyzer/`): Python >= 3.11, built next to the legacy
-service, which stays the deployed code path until the cutover. New code, tests and docs of
-the rewrite are English, typed (`mypy --strict`) and linted with the stricter
-`wazuh_ai_analyzer/ruff.toml`.
+Package `wazuh_ai_analyzer/` (the rewrite of epic #81): Python >= 3.11, Flask behind
+waitress, requests, SQLite (WAL), dashboard in `ui/` (Svelte 5 + kern), installed from the
+release tarball as a sandboxed systemd service. Code, tests and docs are English, typed
+(`mypy --strict`) and linted with the stricter `wazuh_ai_analyzer/ruff.toml`. The README is
+German; keep it that way. The legacy single-file service (`analyzer.py`, root `install.sh`,
+`checksums.sha256`, `scripts/release.sh`, `static/`) was removed after v2.2.0 (#91); the
+tag `v2.2.0` is the last one that has it.
 
 ## Structure
 ```
-analyzer.py          the whole legacy service (config is read from env at import time)
-wazuh_ai_analyzer/   the rewrite: config.py, secret.py, permissions.py, logging_setup.py,
+wazuh_ai_analyzer/   the service: config.py, secret.py, permissions.py, logging_setup.py,
                      storage/ (db, schema = versioned additive migrations, repo, retention,
                      contract = frozen read interface); ingest/ (live tail, backlog,
-                     watermark.json shared with analyzer.py, sanitize = the only gate for alert
+                     watermark.json in the frozen legacy layout, sanitize = the only gate for alert
                      fields); analysis/ (AnalysisBackend protocol, prompt + answer validation,
                      llm = Gemini over plain REST, decision = Gemini Decision 1 with the
                      versioned definitions in decisions/v1.json, text_templates, probe);
@@ -42,8 +38,7 @@ docs/configuration.md  every environment variable, defaults, valid ranges
 docs/decision-api.md   Gemini Decision 1: verified API facts, mapping to findings, probe command
 docs/web.md          web layer: auth, sessions, CSRF, headers, API, rules for the UI (P5)
 pyproject.toml       project metadata, pytest and mypy configuration (no build backend)
-static/index.html    dashboard
-ui/                  the rewrite's dashboard: Vite + Svelte 5 + kern (source, lockfile, Vitest, Playwright e2e
+ui/                  the dashboard: Vite + Svelte 5 + kern (source, lockfile, Vitest, Playwright e2e
                      with ui/e2e/server.py); `npm run build` writes wazuh_ai_analyzer/web/ui/ (git-ignored)
 deploy/              release tarball files of the rewrite: hardened systemd unit (LoadCredential, /var/ossec hidden except the
                      alert dir), unprivileged-LXC and no-ossec-mask drop-ins, settings example, install.sh (tarball
@@ -51,17 +46,13 @@ deploy/              release tarball files of the rewrite: hardened systemd unit
 scripts/evaluate.py  decision vs llm evaluation (sample, run, report; docs/evaluation.md)
 scripts/build_release.py  reproducible release tarball (stdlib only); docs/release.md = build, release and sandbox
                      notes, docs/install.md = install/upgrade notes (shipped in the tarball as INSTALL.md)
-install.sh           legacy installer; verifies downloads against checksums.sha256
-scripts/release.sh   release helper: regenerates checksums.sha256, sets WAZUH_AI_REF
-checksums.sha256     sha256 of analyzer.py, static/index.html, requirements.txt
 requirements.in/.txt direct deps / fully hash-pinned lock (pip-compile --generate-hashes)
 requirements-lint.*  ruff, mypy, pip-audit for the CI jobs (same scheme)
 requirements-test.*  pytest for the CI test jobs (same scheme)
-ruff.toml            lint rule set of the legacy code (pinned explicitly); the rewrite has its own
-tests/               legacy tests, one module per topic; conftest.py isolates all paths
-tests/v2/            tests of the rewrite: unit/, contract/ (frozen DB interface, exporter SQL),
-                     rollback/ (legacy analyzer on a migrated DB), differential/ (legacy and
-                     new code on the same input must give the same batches)
+ruff.toml            pinned base lint rule set; wazuh_ai_analyzer/ruff.toml extends it
+CHANGELOG.md         unreleased changes, the source of the next release notes
+tests/v2/            tests: unit/, contract/ (frozen DB interface, exporter SQL, legacy schema,
+                     watermark.json layout and API keys recorded from the removed analyzer.py)
 .github/workflows/   tests (pytest 3.11/3.12, mypy, lint), ui (dashboard build +
                      Playwright under the real CSP), release (tarball built twice + systemd sandbox test on the runner;
                      publishes on `v*` tags only), dependency-audit, workflow-lint, secret-scan, claude (@claude), claude-code-review
@@ -71,14 +62,12 @@ tests/v2/            tests of the rewrite: unit/, contract/ (frozen DB interface
 ```sh
 pip install --require-hashes -r requirements.txt -r requirements-test.txt
 python -m pytest -q                      # tests (no network, no real Gemini key)
-python -m pytest -q --ignore=tests/v2    # legacy tests only
 pip install --require-hashes -r requirements-lint.txt && ruff check . && mypy
 pip-audit --require-hashes --disable-pip -r requirements.txt
 (cd ui && npm ci && npm run lint && npm run check && npm test && npm run build)   # dashboard
 (cd ui && E2E_PYTHON=python npm run e2e)  # needs the build, the backend requirements, `npx playwright install chromium`
-shellcheck install.sh scripts/release.sh deploy/install.sh
+shellcheck deploy/install.sh
 (cd ui && npm ci && npm run build) && python scripts/build_release.py --output dist   # release tarball
-sha256sum --check --strict checksums.sha256
 ```
 Bump a dependency: change the pin in the `.in` file, then run the `pip-compile`
 command from its header with **Python 3.12** and keep the file header intact (Dependabot
@@ -88,9 +77,6 @@ adds `colorama`, which has to be removed by hand. `requirements-test.in` lists
 3.12 would drop them.
 
 ## Rules that are easy to break
-- **checksums.sha256** must match the three files it lists, in the same commit as any
-  change to them: `sha256sum --text analyzer.py static/index.html requirements.txt > checksums.sha256`
-  (use LF checkouts, see `.gitattributes`; the `lint` job fails otherwise).
 - Required check names (ruleset "Schütz mein Baum", active since 2026-10-21): `pytest (3.11)`,
   `pytest (3.12)`, `lint`, `CodeQL` (GitHub default setup), `workflow-lint`, `gitleaks`.
   Do not rename the jobs and do not add a `paths:` filter to workflows that provide them.
@@ -100,21 +86,15 @@ adds `colorama`, which has to be removed by hand. `requirements-test.in` lists
 - **The database schema is a public read interface** (an external metrics exporter reads
   `batches`, `findings`, `sqlite_sequence` and the German `last_error` prefixes). Only
   additive changes, and every change goes through `storage/contract.py` and
-  `tests/v2/contract/`. The legacy analyzer must keep working on a migrated database
-  (`tests/v2/rollback/`, and the whole legacy suite runs on a migrated DB with
-  `LEGACY_SUITE_ON_MIGRATED_DB=1`). Final `last_error` texts are built only by the
-  `contract.error_*` helpers; `tests/v2/differential/test_pipeline_differential.py`
-  compares them word for word with `analyzer.py`.
-- Tests that touch the legacy module through the `az` fixture change its globals with
-  `monkeypatch` only: a plain assignment leaks into every later test.
-- **`watermark.json` is shared with `analyzer.py`** in both directions (cutover and
-  rollback): keep its layout and the first-line digest (`ingest/archives.line_digest`)
-  unchanged; `tests/v2/differential/` checks both directions.
-- The Gemini API key lives in the service environment only. Never print the
-  environment, never commit `.env*`, never put real keys in tests (`conftest.py` uses a
+  `tests/v2/contract/`. Final `last_error` texts are built only by the `contract.error_*`
+  helpers and are pinned word for word in `tests/v2/contract/test_exporter_queries.py`.
+- **`watermark.json` keeps the layout of the removed `analyzer.py`** (upgrades from old
+  installations, rollback to `v2.2.0` or older): keep its keys, their order and the
+  first-line digest (`ingest/archives.line_digest`) unchanged;
+  `tests/v2/contract/test_watermark_layout.py` pins them.
+- The Gemini API key lives in the systemd credential file (or the service environment)
+  only. Never print the environment, never commit `.env*`, never put real keys in tests (`conftest.py` uses a
   dummy).
-- `ruff.toml` ignores a few harmless findings in `analyzer.py` on purpose; do not edit
-  that file only to silence them (it would force a new pin).
 - Workflows: actions pinned by full SHA with a `# vX.Y.Z` comment, minimal
   `permissions`, no `${{ github.event.* }}` inside `run:` (pass it via `env:`). Validate
   with `actionlint` and `zizmor` before pushing. The Claude workflows skip green

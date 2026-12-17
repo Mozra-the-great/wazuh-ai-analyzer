@@ -1,5 +1,5 @@
-# Stricter rule set for the rewrite. The repo-wide ruff.toml keeps linting the
-# legacy analyzer.py with its small, pinned rule set.
+# Stricter rule set for the service package. The repo-wide ruff.toml holds the small,
+# pinned base rule set that this file extends.
 extend = "../ruff.toml"
 target-version = "py311"
 line-length = 100

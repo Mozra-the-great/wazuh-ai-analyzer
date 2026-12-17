@@ -132,7 +132,11 @@ that version is already the `current` release of the instance. To check a releas
 `python -m wazuh_ai_analyzer check-config` from the release directory with the environment of the service, then restart. For the shadow instance, use the command in "Shadow run", step 3.
 
 From the old single-file service (`analyzer.py`, installed by the old `install.sh`): the same command
-works. The old files in `/opt/wazuh-ai-analyzer/` (`analyzer.py`, `venv/`, `static/`) are left alone;
+works. That service and its installer are no longer part of this repository: they were removed after
+release 2.2.0 (#91), and the last tag that contains them is `v2.2.0`. An installation that still runs
+them, for example a deployment pinned to an older commit or tag, keeps working as it is, but gets no
+fixes any more; upgrade it with the release tarball as described here. Its settings file keeps working
+(see `docs/configuration.md`). The old files in `/opt/wazuh-ai-analyzer/` (`analyzer.py`, `venv/`, `static/`) are left alone;
 `STATIC_DIR` in the settings file is ignored with a warning, `GEMINI_MODEL` keeps its value. Remove the
 old files only after the new release has run for a while: they are the way back.
 
@@ -218,9 +222,11 @@ prints it):
   start). Then stop the service, restore the database backup taken before the upgrade, and accept that
   the batches and findings written since then are gone. Restore `watermark.json` from the same backup too,
   so that the alerts since then are analysed again instead of skipped.
-* **To the old single-file service** (`analyzer.py`), while a release or checkout that still contains it
-  is at hand: it reads the migrated database and `watermark.json` unchanged. Two things differ from
-  the 2.x service:
+* **To the old single-file service** (`analyzer.py`, last shipped in the tag `v2.2.0`), while a checkout
+  of that tag or the old files kept next to the release are at hand: it reads a database migrated up to
+  schema version 4 and `watermark.json` unchanged. This direction was tested until 2.2.0; later schema
+  versions are not checked against it, so for a database migrated by a newer release restore the
+  backup taken before the upgrade instead. Two things differ from the 2.x service:
   1. The old unit has no `/var/ossec` mask, so the service user must reach `/var/ossec/logs/alerts`
      through the directory permissions. With `--alerts-access acl` the installer removed the user from
      the alerts group (normally `wazuh`), and `/var/ossec` itself is `root:wazuh 0750`: the user cannot

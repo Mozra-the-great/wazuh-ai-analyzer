@@ -1,7 +1,7 @@
 """A test harness around the ingest layer, shaped like the legacy test helpers.
 
-The legacy tests (`tests/test_ingest_resume.py`) drive `analyzer.py` through
-`start()`, `drain()`, `restart()` and a `seen` list of the alerts handed to the
+The legacy tests (`tests/test_ingest_resume.py`, removed in #91) drove `analyzer.py`
+through `start()`, `drain()`, `restart()` and a `seen` list of the alerts handed to the
 analysis. `Harness` offers the same verbs for `wazuh_ai_analyzer.ingest`, so the
 ported tests read like the originals.
 """

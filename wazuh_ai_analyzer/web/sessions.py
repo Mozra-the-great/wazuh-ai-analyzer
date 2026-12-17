@@ -7,7 +7,7 @@ token, the user and the expiry. The id is 256 random bits and is issued only by
 session fixation is impossible by construction. Login always creates a new id,
 logout deletes the row.
 
-`session.key` (shared with the legacy `analyzer.py`, where it signed Flask's cookie)
+`session.key` (inherited from the former `analyzer.py`, where it signed Flask's cookie)
 now keys the pre-session login CSRF token (`web.csrf`). It is created with
 `O_CREAT | O_EXCL | O_NOFOLLOW` and mode 0600, so a planted symlink is never followed
 and an existing file is never overwritten by a race.
@@ -189,7 +189,7 @@ def _create_key(path: Path) -> bytes | None:
 def load_or_create_session_key(path: Path) -> bytes:
     """The persistent secret of the web layer. Generated once, then reused.
 
-    An existing key keeps its content (a rollback to `analyzer.py` keeps working)
+    An existing key keeps its content (a rollback keeps working)
     and is healed to mode 0600. A file that is empty or too short to be a key is
     replaced: nothing that matters is signed with it any more.
     """

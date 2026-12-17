@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import os
-import re
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -23,13 +22,13 @@ from wazuh_ai_analyzer.config import (
 )
 from wazuh_ai_analyzer.logging_setup import RedactSecrets
 
-ROOT = Path(__file__).resolve().parents[3]
 posix_only = pytest.mark.skipif(os.name != "posix", reason="needs POSIX owners and modes")
 
 Getter = Callable[[Config], Any]
 
-# env name, accessor, default. `LEGACY_ATTR` is the attribute name in analyzer.py.
-# The 34 variables of analyzer.py plus the four new ones. GEMINI_MODEL's default is the
+# env name, accessor, default. The 34 variables of the former single-file service
+# (`analyzer.py`, removed in #91; names and defaults were compared with it until then)
+# plus the new ones. GEMINI_MODEL's default is the
 # deliberate exception (Q6): the legacy default has been retired by Google.
 TABLE: list[tuple[str, Getter, Any]] = [
     ("WAZUH_ALERTS_LOG", lambda c: c.paths.alerts_log, Path("/var/ossec/logs/alerts/alerts.json")),
@@ -85,16 +84,6 @@ NEW_VARIABLES = {
 LEGACY_VARIABLES = {name for name, _, _ in TABLE} - NEW_VARIABLES
 # Variables that are read through another variable or the systemd credentials directory.
 INDIRECT = {"CREDENTIALS_DIRECTORY"}
-# analyzer.py names these attributes differently or tests set them before import.
-LEGACY_ATTR = {"WAZUH_ALERTS_LOG": "ALERTS_LOG"}
-NOT_COMPARABLE_WITH_LEGACY = {
-    "WAZUH_ALERTS_LOG",  # tests/conftest.py points these at a scratch dir before importing
-    "DB_PATH",
-    "STATIC_DIR",
-    "GEMINI_API_KEY",
-    "GEMINI_MODEL",  # Q6
-    "DASHBOARD_PASSWORD_HASH",  # "" in analyzer.py, None here
-}
 
 
 def test_every_variable_is_read_and_nothing_else() -> None:
@@ -117,24 +106,9 @@ def test_empty_and_blank_values_mean_default() -> None:
         assert getter(config) == default, name
 
 
-def test_legacy_variable_set_matches_analyzer_py() -> None:
-    source = (ROOT / "analyzer.py").read_text(encoding="utf-8")
-    in_analyzer = set(re.findall(r'os\.environ\.get\("([A-Z_]+)"', source))
-    assert len(in_analyzer) == 34
-    assert in_analyzer == LEGACY_VARIABLES
-
-
-def test_defaults_equal_the_legacy_defaults() -> None:
-    pytest.importorskip("flask")
-    import analyzer  # the legacy module; tests/conftest.py isolates its paths
-
-    config = load_config({})
-    for name, getter, default in TABLE:
-        if name in NEW_VARIABLES or name in NOT_COMPARABLE_WITH_LEGACY:
-            continue
-        legacy = getattr(analyzer, LEGACY_ATTR.get(name, name))
-        assert legacy == default, name
-        assert getter(config) == legacy, name
+def test_the_legacy_variables_keep_their_names() -> None:
+    """An env file of an installation that upgrades from the legacy service keeps working."""
+    assert len(LEGACY_VARIABLES) == 34
 
 
 def test_legacy_quiet_timeout_semantics() -> None:

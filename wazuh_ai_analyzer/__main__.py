@@ -4,9 +4,8 @@
   (secrets masked). Use it in an installer or a unit's `ExecStartPre=`.
 * `migrate` creates or migrates the database and tightens the permissions of the
   data directory and the database files.
-* `run` starts the service: ingest and analysis pipeline until SIGTERM/SIGINT. The
-  web server joins with #86; until the cutover the deployed service is still
-  `analyzer.py`.
+* `run` starts the service: ingest and analysis pipeline and the web server until
+  SIGTERM/SIGINT.
 * `probe-decision` makes one real call to the Decisions API with a made-up alert group
   and prints the response (see `analysis/probe.py`). For the operator, never for CI.
 """

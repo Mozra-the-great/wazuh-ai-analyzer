@@ -1,7 +1,7 @@
-"""Wazuh AI Analyzer (rewrite, package layout).
+"""Wazuh AI Analyzer.
 
-The legacy single-file service (`analyzer.py`) stays the deployed code path until
-the cutover. This package is built next to it; see the epic (#81) for the plan.
+This package replaced the former single-file service (`analyzer.py`), which was
+removed after the cutover (#81, #91). See docs/install.md for the upgrade path.
 """
 
 __version__ = "2.2.0"

@@ -13,16 +13,14 @@ Du brauchst einen eigenen API-Key; prüfe die Nutzungsbedingungen deines Anbiete
 
 ## Features
 
-- 🔐 **Login-Schutz** – Benutzername + Passwort (pbkdf2:sha256), Session-basiert, Brute-Force-Schutz
-- 📂 **Historische Analyse** – scannt beim ersten Start alle vorhandenen Alert-Logs, nicht nur neue; holt nach einem Neustart oder Ausfall alles nach, was in der Zwischenzeit geschrieben wurde
-- 🔄 **Log-Rotation-Support** – erkennt Wazuh-Log-Rotation (`alerts.json` → `YYYY/Mon/ossec-alerts-DD.json.gz`), liest die alte Datei zu Ende und macht mit der neuen bei Byte 0 weiter; auch über Neustarts und mehrtägige Ausfälle hinweg, ohne doppelte oder fehlende Alerts
-- 🔴 **Live-Überwachung** – verfolgt `alerts.json` kontinuierlich und analysiert neue Alerts automatisch
-- ⏳ **Intelligentes Batching** – sammelt Alerts und sendet sie gebündelt, um API-Tokens zu sparen
-- ⚠️ **Quota-Handling** – pausiert bei erschöpftem Gemini-Kontingent, zeigt Countdown im Dashboard und macht automatisch weiter
-- 🔁 **Persistente Retry-Queue** – bei Quota-Erschöpfung, HTTP 5xx, Timeouts und Verbindungsfehlern werden Batches in der Datenbank geparkt und mit exponentiellem Backoff erneut gesendet; ein Neustart verliert nichts
-- 🌐 **Web-Dashboard** – Severity-Filter, Live/Historisch-Tabs, Klick-Detail mit Erklärung und Handlungsempfehlung
-- 🧠 **Infra-Kontext** – beschreibe deine Infrastruktur einmalig beim Setup, Gemini gibt passendere Empfehlungen
-- 🛡️ **Gehärtete Architektur** – dedizierter unprivilegierter Service-User, WAL-Modus für SQLite, ProxyFix für korrekte IPs hinter Reverse Proxies, LLM-Output-Whitelist gegen Prompt Injection
+- 🔐 **Login-Schutz** – Benutzername + Passwort (Werkzeug-Hash), serverseitige Sessions, CSRF-Schutz, Brute-Force-Sperre, strikte CSP
+- 🧠 **Zwei Analyse-Modi** – `llm` (Gemini-Sprachmodell, frei formulierte Erklärung und Empfehlung) oder `decision` (Gemini Decision 1: kalibrierte Ja/Nein-, Auswahl- und Rubrik-Entscheidungen je Alert-Gruppe, Texte aus festen Vorlagen); Wahl per `ANALYSIS_MODE`
+- 📂 **Historische Analyse** – scannt beim ersten Start die vorhandenen Alert-Logs und holt nach einem Neustart oder Ausfall alles nach, was in der Zwischenzeit geschrieben wurde
+- 🔄 **Log-Rotation-Support** – erkennt Wazuh-Log-Rotation (`alerts.json` → `YYYY/Mon/ossec-alerts-DD.json.gz`), liest die alte Datei zu Ende und macht mit der neuen bei Byte 0 weiter, ohne doppelte oder fehlende Alerts
+- ⏳ **Batching** – sammelt Alerts und gruppiert sie nach Regel, um Anfragen zu sparen
+- 🔁 **Persistente Retry-Queue** – bei Quota-Erschöpfung (429), HTTP 5xx, Timeouts und Verbindungsfehlern bleiben Batches in der Datenbank und werden mit Backoff erneut gesendet; ein Neustart verliert nichts
+- 🌐 **Web-Dashboard** – gebaut mit [kern](https://github.com/Mozra-the-great/kern) (Svelte 5), hell und dunkel, Desktop und Mobil
+- 🛡️ **Gehärtet** – unprivilegierter Service-User, systemd-Sandbox (`systemd-analyze security` 1.2), API-Key als systemd-Credential, reproduzierbares und attestiertes Release-Tarball
 
 ---
 
@@ -30,199 +28,101 @@ Du brauchst einen eigenen API-Key; prüfe die Nutzungsbedingungen deines Anbiete
 
 ```
 Wazuh alerts.json
-      ↓  (tail -f, Lesestelle = Datei-Identität + Byte-Offset, siehe unten)
-  Alert-Buffer
-      ↓  (nach N Alerts ODER X Sekunden)
-  Gruppierung nach Rule-ID  →  spart Gemini-Tokens
+      ↓  (Live-Tail + Nachholen, Lesestelle = Datei-Identität + Byte-Offset, siehe unten)
+  Bereinigung (ingest/sanitize: einziges Tor für Alert-Felder)
+      ↓  (nach BATCH_MAX Alerts ODER BATCH_TIMEOUT Sekunden)
+  Gruppierung nach Rule-ID
       ↓
-  LLM-Output-Whitelist (severity/risk Enum-Prüfung)
-      ↓
-  Google Gemini 1.5 Flash API
-      ↓
-  SQLite (WAL-Modus)  →  REST-API  →  Web-Dashboard
+  Analyse-Backend: llm (Gemini generateContent) oder decision (Gemini Decision 1)
+      ↓  (Antwort strikt geprüft, Enums per Whitelist)
+  SQLite (WAL)  →  JSON-API  →  Web-Dashboard
 ```
 
-Bei Fehlern (429, 5xx, Timeout, Verbindungsfehler):
-```
-  Gemini-Fehler
-      ↓
-  Batch → status='pending' + next_attempt   (in SQLite, übersteht Neustarts)
-      ↓  (Retry-Worker prüft alle 30s, ein Batch alle 10s)
-  Backoff + Quota abgelaufen → automatische Wiederholung → 'done'
-```
+Fehler beim Anbieter landen in einer persistenten Retry-Queue:
 
 | Fehler | Verhalten |
 |---|---|
-| 429 (Quota/Rate-Limit) | Batch wartet bis zum Quota-Reset (höchstens `QUEUE_MAX_AGE_HOURS` insgesamt) |
-| HTTP 5xx / 408, Timeout, Verbindungsfehler | Backoff 1 min → 1 h (mit Jitter); nach `RETRY_MAX_AGE_HOURS` ohne Erfolg → `error` |
-| HTTP 401 / 403 / 404, 400 mit `API_KEY_INVALID` / `FAILED_PRECONDITION` (Key, Region oder Modell falsch) | wie oben, die Batches bleiben für den Betreiber erhalten, bis der Key korrigiert ist |
-| Unlesbare Gemini-Antwort | max. `RETRY_BAD_RESPONSE_MAX` Versuche, dann `error` |
-| anderer 4xx (z. B. 400) | sofort `error` – Wiederholen ändert nichts. Wird geloggt (`verworfen (dropped_permanent=N)`) und gezählt. Ab dem 3. Batch in Folge wird nicht mehr verworfen, sondern wie ein Konfigurationsfehler geparkt |
+| 429 (Quota/Rate-Limit) | Wartezeit aus `Retry-After`, sonst aus den Fehlerdetails (Tages- oder Minutenlimit), sonst aus dem Text; der Batch bleibt erhalten (höchstens `QUEUE_MAX_AGE_HOURS`) |
+| HTTP 5xx / 408 / 425, Timeout, Verbindungsfehler | Backoff 1 min → 1 h; nach `RETRY_MAX_AGE_HOURS` ohne Erfolg → `error` |
+| HTTP 401 / 403 / 404, 400 mit Key- oder Regionsfehler | Konfigurationsfehler: Batches bleiben geparkt, bis der Key korrigiert ist |
+| Unlesbare Antwort | höchstens `RETRY_BAD_RESPONSE_MAX` Versuche, dann `error` |
+| anderer 4xx | sofort `error` (ab dem 3. Batch in Folge wie ein Konfigurationsfehler geparkt) |
 
-Nach einem Fehler sperrt ein gemeinsames Backoff **alle** Gemini-Aufrufe (nicht nur den
-betroffenen Batch), damit ein Ausfall das Tageskontingent nicht mit Proben verbrennt.
-Beim Start werden Batches, die noch auf `analyzing` standen, wieder eingereiht.
-`/api/stats` liefert dazu `batches` (Anzahl je Status), `retry_queue_size`, `upstream` und die
-Zähler `runtime.retries_scheduled`, `retries_succeeded`, `dropped_permanent`,
-`dropped_bad_response`, `expired`, `recovered_stale`.
+Details: [docs/decision-api.md](docs/decision-api.md) (Decision-Modus, Fehlermodell),
+[docs/configuration.md](docs/configuration.md) (Retry- und Quota-Einstellungen).
 
 ---
 
 ## Voraussetzungen
 
-- Debian 11/12 oder Ubuntu 22.04/24.04
+- Linux mit systemd (getestet: Debian 12), Python 3.11 oder neuer mit `venv`
 - Wazuh Manager installiert und aktiv
-- Internetzugang für die Gemini API
-- Google AI Studio API Key (kostenlos): [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
+- Internetzugang für die Gemini API und für PyPI (die Pakete sind per sha256 gepinnt)
+- Gemini API Key (Google AI Studio): [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
 
 ---
 
-## Installation
+## Installation und Update
+
+Jede Version ist ein Release-Tarball (`wazuh-ai-analyzer-<version>.tar.gz` mit `SHA256SUMS` und
+Build-Attestierung) auf der [Release-Seite](https://github.com/Mozra-the-great/wazuh-ai-analyzer/releases).
+Kurzfassung:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Mozra-the-great/wazuh-ai-analyzer/v1.0.0/install.sh)
+sha256sum --check --strict SHA256SUMS
+gh attestation verify wazuh-ai-analyzer-<version>.tar.gz --repo Mozra-the-great/wazuh-ai-analyzer
+tar -xzf wazuh-ai-analyzer-<version>.tar.gz && cd wazuh-ai-analyzer-<version>
+sudo ./deploy/install.sh --gemini-key-file /root/gemini-key
 ```
 
-Der Installer fragt interaktiv nach:
+Ein Update ist derselbe Ablauf mit dem neuen Tarball; Datenbank, Lesestelle und Session-Key bleiben
+erhalten, die vorherige Version bleibt unter `releases/` für den Weg zurück. Vollständige Anleitung
+(Zugriff auf die Alerts, Container, Shadow-Betrieb, Rollback): [docs/install.md](docs/install.md),
+im Tarball als `INSTALL.md`.
 
-| Parameter | Default | Beschreibung |
-|---|---|---|
-| Gemini API Key | – | Von Google AI Studio |
-| Port | `8765` | Web-Dashboard Port |
-| Min. Alert-Level | `5` | Wazuh-Levels unter diesem Wert ignorieren |
-| Batch-Größe | `25` | Alerts pro Gemini-Anfrage |
-| Batch-Timeout | `300s` | Flush auch bei weniger Alerts nach X Sekunden |
-| Infra-Kontext | generisch | Beschreibung deiner Infrastruktur für bessere KI-Empfehlungen |
-| Benutzername | `admin` | Login-Benutzername |
-| Passwort | – | Min. 8 Zeichen, wird als Hash gespeichert |
-| Bind-Adresse | `127.0.0.1` | `0.0.0.0` nur hinter HTTPS-Proxy |
-
-Der Installer legt außerdem einen dedizierten, unprivilegierten System-User
-(`wazuh-ai-analyzer`) an, unter dem der Service läuft (siehe
-[Sicherheit & Hardening](#sicherheit--hardening)).
-
-Nach der Installation ist das Dashboard erreichbar unter:
-```
-http://<SERVER-IP>:8765/login
-```
+**Umstieg vom alten Einzeldatei-Dienst (`analyzer.py`):** Der alte Dienst und sein Installer
+(`install.sh` im Repo-Wurzelverzeichnis, `checksums.sha256`) sind seit der Version nach 2.2.0 nicht
+mehr Teil des Repos; zuletzt enthalten im Tag `v2.2.0`. Installationen, die noch auf einen älteren
+Commit oder Tag gepinnt sind, laufen unverändert weiter, bekommen aber keine Korrekturen mehr. Sie
+steigen mit dem Release-Tarball um, die bestehende `/etc/wazuh-ai-analyzer.env` funktioniert weiter
+(siehe „Upgrade“ und „Roll back“ in [docs/install.md](docs/install.md)).
 
 ---
 
-## Konfiguration anpassen
+## Konfiguration
 
-Alle Einstellungen liegen in `/etc/wazuh-ai-analyzer.env`:
+Alle Einstellungen liegen in `/etc/wazuh-ai-analyzer.env` (der API-Key liegt getrennt in
+`/etc/wazuh-ai-analyzer/gemini` und wird per `LoadCredential=` gelesen):
 
 ```bash
-nano /etc/wazuh-ai-analyzer.env
-systemctl restart wazuh-ai-analyzer
+sudo nano /etc/wazuh-ai-analyzer.env
+sudo systemctl restart wazuh-ai-analyzer
 ```
+
+Jede Variable mit Default und gültigem Wertebereich steht in
+[docs/configuration.md](docs/configuration.md); `python -m wazuh_ai_analyzer check-config` prüft die
+Datei und zeigt die wirksamen Werte (Secrets maskiert). Die wichtigsten:
 
 | Variable | Default | Beschreibung |
 |---|---|---|
-| `GEMINI_API_KEY` | – | Google AI Studio API Key |
-| `WAZUH_ALERTS_LOG` | `/var/ossec/logs/alerts/alerts.json` | Pfad zur Wazuh Alert-Log-Datei |
-| `MIN_LEVEL` | `5` | Minimales Wazuh-Alert-Level (1–15) |
-| `BATCH_MAX` | `25` | Alerts pro Gemini-Anfrage |
-| `BATCH_TIMEOUT` | `300` | Sekunden bis Flush (auch bei weniger als BATCH_MAX Alerts) |
-| `BATCH_TIMEOUT_QUIET` | `0` (= `BATCH_TIMEOUT`) | Wartezeit für einen nicht vollen Batch, solange er **nur** Alerts unter `URGENT_LEVEL` enthält (mindestens `BATCH_TIMEOUT`). Größer gesetzt (z. B. `900`) werden aus vielen Mini-Batches wenige volle – das spart Free-Tier-Anfragen, siehe [Anfragen sparen](#anfragen-sparen-gemini-free-tier) |
-| `URGENT_LEVEL` | `10` | Ab diesem Wazuh-Level gilt der kurze `BATCH_TIMEOUT` weiter |
-| `HISTORY_BATCH` | `50` | Alerts pro Anfrage beim historischen Scan |
-| `HISTORY_PAUSE` | `8` | Sekunden Pause zwischen historischen Batches |
-| `GEMINI_MODEL` | `gemini-1.5-flash` | Gemini Modell |
-| `GEMINI_TEMPERATURE` | `0.15` | Kreativität der KI-Antworten (0.0–1.0, niedriger = deterministischer) |
-| `RETRY_BASE_DELAY` | `60` | Start-Backoff in Sekunden nach einem Fehler (verdoppelt sich pro Versuch) |
-| `RETRY_MAX_DELAY` | `3600` | Obergrenze des Backoffs in Sekunden |
-| `RETRY_MAX_AGE_HOURS` | `72` | Nach dieser Zeit ununterbrochener 5xx-/Netzfehler wird ein Batch `error` (Quota-Wartezeit zählt nicht) |
-| `QUEUE_MAX_AGE_HOURS` | `72` | Höchstalter eines wartenden Batches (inkl. Quota-Wartezeit); ältere werden `error` (`runtime.expired`). Die Queue wird neueste zuerst abgearbeitet, damit frische Alerts bei knapper Quota nicht hinter altem Rückstand warten |
-| `RETENTION_DAYS` | `0` | Retention für `analyses.db`: `done`-/`error`-Batches und ihre Findings, die älter als so viele Tage sind, werden gelöscht (`0` = nichts löschen). `pending`/`analyzing` bleiben unberührt. Prüfung beim Start und danach alle `RETENTION_INTERVAL` Sekunden (Standard `3600`), je Transaktion höchstens `RETENTION_CHUNK` (`500`) Batches; kein VACUUM, freigewordene Seiten werden wiederverwendet. Zähler: `runtime.purged_batches` |
-| `RETRY_BAD_RESPONSE_MAX` | `3` | Versuche bei unlesbarer Gemini-Antwort |
-| `RETRY_POLL` / `RETRY_PACE` | `30` / `10` | Retry-Worker: Prüfintervall im Leerlauf / Pause zwischen zwei Wiederholungen (Sekunden) |
-| `STALE_ANALYZING_SECONDS` | `900` | Batches, die so lange unbearbeitet auf `analyzing` stehen, werden wieder eingereiht |
-| `GEMINI_CONCURRENCY` | `2` | Gleichzeitige Gemini-Anfragen |
-| `INFRA_CONTEXT` | `a self-hosted Linux server environment` | Infrastruktur-Beschreibung für Gemini |
-| `PORT` | `8765` | Web-Dashboard Port |
-| `LISTEN_HOST` | `127.0.0.1` | Bind-Adresse (`0.0.0.0` nur hinter HTTPS-Proxy) |
-| `DASHBOARD_USER` | `admin` | Login-Benutzername |
-| `DASHBOARD_PASSWORD_HASH` | – | pbkdf2:sha256 Hash (kein Klartext!) |
-| `SESSION_LIFETIME` | `28800` | Session-Dauer in Sekunden (8 Stunden) |
-| `LOGIN_MAX_ATTEMPTS` | `5` | Max. Fehlversuche vor 60s Sperre |
-| `TRUSTED_PROXY_HOPS` | `0` | Anzahl vertrauenswürdiger Reverse-Proxy-Hops vor der App. `0` = ProxyFix deaktiviert, `request.remote_addr` ist die rohe Socket-Peer-IP. Nur auf `1` setzen, wenn wirklich ein Reverse Proxy (z. B. Nginx, siehe unten) `X-Forwarded-For` korrekt überschreibt – sonst kann jeder Client die IP fürs Login-Rate-Limiting fälschen. |
-| `SESSION_COOKIE_SECURE` | `true` | Session-Cookie nur über HTTPS senden (`false` nur falls ein spezielles Setup den Cookie über reines HTTP benötigt) |
+| `ANALYSIS_MODE` | `llm` | `llm` oder `decision` |
+| `GEMINI_MODEL` / `DECISION_MODEL` | `gemini-flash-lite-latest` / `gemini-decision-1` | Modell je Modus |
+| `DECISION_THRESHOLDS` | `critical=0.3,high=0.5,medium=0.7,low=0.8,info=never` | ab welcher Relevanz ein Finding entsteht (Modus `decision`) |
+| `MIN_LEVEL` | `5` | Wazuh-Levels darunter werden ignoriert |
+| `BATCH_MAX` / `BATCH_TIMEOUT` | `25` / `300` | Alerts pro Anfrage / Sekunden bis zum Senden eines nicht vollen Batches |
+| `BATCH_TIMEOUT_QUIET` | `0` (= `BATCH_TIMEOUT`) | längere Wartezeit für Batches ohne dringende Alerts, siehe [Anfragen sparen](#anfragen-sparen-gemini-free-tier) |
+| `INFRA_CONTEXT` | generisch | kurze Beschreibung deiner Infrastruktur für passendere Einstufungen |
+| `RETENTION_DAYS` | `0` | ältere `done`-/`error`-Batches löschen (`0` = alles behalten) |
+| `LISTEN_HOST` / `PORT` | `127.0.0.1` / `8765` | Bind-Adresse des Dashboards |
+| `DASHBOARD_USER` / `DASHBOARD_PASSWORD_HASH` | `admin` / – | Login |
+| `TRUSTED_PROXY_HOPS` / `TRUSTED_PROXY_ADDRESSES` | `0` / – | Reverse Proxy, siehe unten |
+| `GEMINI_PROXY` | – | ausgehender Proxy für die Anfragen an Google (Prozess-Proxyvariablen werden ignoriert) |
 
-### Infra-Kontext Beispiele
+Passwort-Hash erzeugen (im venv der installierten Version):
 
 ```bash
-# Mehrere Server mit VPN:
-INFRA_CONTEXT="Small self-hosted lab with Linux containers, a cloud VPS, a site-to-site VPN, Nginx reverse proxy, fail2ban"
-
-# Einfacher VPS:
-INFRA_CONTEXT="Ubuntu VPS with Docker, Nginx, and UFW firewall"
-
-# Firmen-Umgebung:
-INFRA_CONTEXT="On-premise Linux servers with Active Directory, Samba, and iptables"
+/opt/wazuh-ai-analyzer/current/venv/bin/python -c "from werkzeug.security import generate_password_hash; print(generate_password_hash('neues_passwort'))"
 ```
-
----
-
-## Passwort ändern
-
-```bash
-# 1. Neuen Hash generieren
-python3 -c "from werkzeug.security import generate_password_hash; print(generate_password_hash('neues_passwort'))"
-
-# 2. Hash in Konfiguration eintragen
-nano /etc/wazuh-ai-analyzer.env
-# → DASHBOARD_PASSWORD_HASH=<ausgabe von oben> ersetzen
-
-# 3. Service neu starten
-systemctl restart wazuh-ai-analyzer
-```
-
----
-
-## Optional: Als Subdomain verfügbar machen
-
-Mit Nginx Proxy Manager oder direkt mit Nginx. Wichtig:
-1. `proxy_set_header X-Forwarded-For` setzen, damit das integrierte Brute-Force-Tracking die echte Client-IP sieht.
-2. `TRUSTED_PROXY_HOPS=1` in der Konfiguration setzen, damit die App diesen Header auch tatsächlich auswertet (ProxyFix ist standardmäßig deaktiviert, siehe Sicherheitshinweis oben).
-
-```nginx
-server {
-    listen 443 ssl;
-    server_name wazuh-ai.deine-domain.de;
-
-    # SSL-Zertifikat hier einbinden (Let's Encrypt empfohlen)
-
-    location / {
-        proxy_pass         http://127.0.0.1:8765;
-        proxy_set_header   Host              $host;
-        proxy_set_header   X-Real-IP         $remote_addr;
-        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto $scheme;
-    }
-}
-```
-
----
-
-## Dashboard
-
-Das Dashboard aktualisiert sich automatisch alle 20 Sekunden.
-
-**Statusanzeigen im Header:**
-- 🟢 **Gemini OK** – Analyse läuft normal
-- 🔴 **Quota leer** – roter Banner mit Countdown und automatischem Resume
-- ⏳ **N gepuffert** – Alerts im Puffer, noch nicht gesendet
-- 🔁 **N warten** – Batches in der Retry-Queue (nach Quota- oder Verbindungsfehler)
-- **Abmelden** – Button oben rechts
-
-**Quota-Banner (erscheint automatisch bei 429):**
-
-Zeigt Fehlermeldung von Google, Uhrzeit seit wann die Quota erschöpft ist, Countdown bis zum nächsten Versuch und Anzahl wartender Batches. Verschwindet automatisch sobald die Analyse wieder läuft.
-
-**Historischer Scan / Nachholen (erscheint beim ersten Start und wenn nach einem Neustart etwas nachzuholen ist):**
-
-Blauer Fortschrittsbalken mit Datei-Fortschritt und Anzahl verarbeiteter Alerts. Macht nach einem Neustart nahtlos weiter (Watermark-Datei).
 
 ---
 
@@ -273,7 +173,7 @@ Regeln in einem größeren Batch zu einer Gruppe zusammenfallen. Der Preis ist L
 ## Abhängigkeiten (Hash-Pinning)
 
 `requirements.txt` ist mit `pip-compile --generate-hashes` aus `requirements.in` erzeugt und
-enthält für jedes Paket (auch transitive) einen SHA256. Der Installer und die CI installieren mit
+enthält für jedes Paket (auch transitive) einen SHA256. Der Installer (`deploy/install.sh`) und die CI installieren mit
 `pip install --require-hashes -r requirements.txt`; ein manipuliertes PyPI-Release wird abgelehnt.
 Version anheben (mit Python 3.12, den Datei-Header unverändert lassen – Dependabot liest Python-Version
 und Optionen daraus): Pin in `requirements.in` ändern, dann
@@ -283,87 +183,55 @@ pip install pip-tools
 pip-compile --generate-hashes --strip-extras --output-file=requirements.txt requirements.in
 ```
 
-Danach `checksums.sha256` neu erzeugen (`sha256sum --text analyzer.py static/index.html requirements.txt > checksums.sha256`),
-sonst schlägt der `lint`-Job fehl. Dependabot hält die Pins per Wochen-PR aktuell (siehe `.github/dependabot.yml`).
+Dependabot hält die Pins per Wochen-PR aktuell (siehe `.github/dependabot.yml`).
 
 ---
 
-## Nützliche Befehle
+## Hinter einem Reverse Proxy
 
-```bash
-# Service-Status
-systemctl status wazuh-ai-analyzer
+`LISTEN_HOST=127.0.0.1` und `TRUSTED_PROXY_HOPS=1`, wenn der Proxy auf demselben Host läuft; läuft er
+auf einem anderen Host, zusätzlich `TRUSTED_PROXY_ADDRESSES=<Adresse des Proxys>`. Ohne diese Angaben
+entfernt der Server `X-Forwarded-*` selbst, damit kein Client die IP für die Login-Sperre fälschen kann.
+Details, Header und CSP: [docs/web.md](docs/web.md).
 
-# Live-Logs
-journalctl -u wazuh-ai-analyzer -f
+```nginx
+server {
+    listen 443 ssl;
+    server_name wazuh-ai.example.org;
 
-# Konfiguration bearbeiten
-nano /etc/wazuh-ai-analyzer.env
-systemctl restart wazuh-ai-analyzer
-
-# Historischen Scan neu starten (Watermark löschen; analysiert die aktuelle alerts.json erneut ab Anfang)
-rm /opt/wazuh-ai-analyzer/data/watermark.json
-systemctl restart wazuh-ai-analyzer
-
-# Alle Daten zurücksetzen
-systemctl stop wazuh-ai-analyzer
-rm /opt/wazuh-ai-analyzer/data/analyses.db
-rm /opt/wazuh-ai-analyzer/data/watermark.json
-systemctl start wazuh-ai-analyzer
+    location / {
+        proxy_pass         http://127.0.0.1:8765;
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
+    }
+}
 ```
 
 ---
 
-## Update
-
-Denselben Installer-Befehl erneut ausführen – bestehende Datenbank, Session-Key und Konfiguration bleiben erhalten:
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Mozra-the-great/wazuh-ai-analyzer/v1.0.0/install.sh)
-```
-
----
-
-## Integritätsprüfung des Installers
-
-Der Installer lädt `analyzer.py` und `static/index.html` nicht mehr vom
-floating `main`-Branch, sondern von einem gepinnten Release-Tag (aktuell
-`v1.0.0`), und prüft beide Dateien nach dem Download gegen SHA-256-Hashes aus
-`checksums.sha256` (ebenfalls vom selben Tag geladen). Weicht ein Hash ab oder
-fehlt ein Eintrag komplett, bricht die Installation ab und löscht die
-betroffene Datei – das schützt gegen einen kompromittierten Mirror, einen
-manipulierten Download oder einen unbemerkt geänderten `main`-Branch.
-
-Umgebungsvariablen dafür:
-
-| Variable | Zweck |
-|---|---|
-| `WAZUH_AI_REF` | Anderer Tag statt des Default-Releases (z. B. `WAZUH_AI_REF=v1.1.0`) |
-| `WAZUH_AI_REPO` | Eigener Fork/Mirror (muss mit `https://` beginnen). Die Prüfung bleibt aktiv, schützt dann aber nur gegen Übertragungsfehler – ein bösartiger Mirror kann `checksums.sha256` gleich mit manipulieren |
-| `WAZUH_AI_ALLOW_UNVERIFIED=1` | Prüfung bewusst überspringen (nicht empfohlen, nur für Debugging) |
-
-Ein neuer Release-Tag wird mit `scripts/release.sh <version>` vorbereitet:
-das Skript regeneriert `checksums.sha256`, setzt den `WAZUH_AI_REF`-Default in
-`install.sh` und zeigt die nötigen `git commit`/`git tag`/`git push`-Schritte
-an.
-
----
-
-## Datenspeicherung
+## Dateien auf dem Host
 
 ```
-/opt/wazuh-ai-analyzer/            # gehört dem Service-User "wazuh-ai-analyzer"
-├── analyzer.py              # Backend
-├── static/
-│   └── index.html           # Dashboard
-├── venv/                    # Python-Umgebung
-└── data/
-    ├── analyses.db          # SQLite (WAL-Modus) – alle Findings und Batches
-    ├── watermark.json       # Lesestelle (Datei-Identität + Offset) und offene Nachhol-Abschnitte
-    └── session.key          # Flask-Session-Secret (auto-generiert, chmod 600)
+/opt/wazuh-ai-analyzer/
+├── current -> releases/<version>   # was die Unit startet
+├── releases/<version>/             # Code, gebautes Dashboard, venv (für den Dienst nur lesbar)
+└── data/                           # nur der Service-User, 0700
+    ├── analyses.db                 # SQLite (WAL) – Batches und Findings
+    ├── watermark.json              # Lesestelle und offene Nachhol-Abschnitte
+    └── session.key                 # Schlüssel für das Login-CSRF-Token (0600)
 
-/etc/wazuh-ai-analyzer.env   # Konfiguration (chmod 600, enthält API Key + Passwort-Hash)
+/etc/wazuh-ai-analyzer.env          # Konfiguration (0600, ohne Secrets)
+/etc/wazuh-ai-analyzer/gemini       # API-Key (root, 0600, per LoadCredential= gelesen)
 /etc/systemd/system/wazuh-ai-analyzer.service
+```
+
+Nützliche Befehle:
+
+```bash
+systemctl status wazuh-ai-analyzer
+journalctl -u wazuh-ai-analyzer -f
+sudo systemd-analyze security wazuh-ai-analyzer
 ```
 
 ---
@@ -378,17 +246,19 @@ Das Dashboard zeigt priorisierte Sicherheitsschwachstellen deiner Infrastruktur,
 
 | Maßnahme | Details |
 |---|---|
-| Dedizierter Service-User | Läuft als unprivilegierter System-User `wazuh-ai-analyzer` (kein root), nur Mitglied der Gruppe die `alerts.json` gehört |
-| systemd-Hardening | `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`; Schreibzugriff nur auf `data/` |
-| Login-Pflicht | Jede Route (inkl. API) erfordert eine gültige Session |
-| Passwort-Hashing | pbkdf2:sha256 via Werkzeug – Klartext wird nie gespeichert |
-| Brute-Force-Schutz | Nach 5 Fehlversuchen 60s Sperre pro IP |
-| ProxyFix | Echte Client-IP hinter Reverse Proxies (X-Forwarded-For) |
-| Session-Key | Zufällig generiert, persistent, chmod 600 |
-| Session-Cookie | `Secure` (nur HTTPS) und `SameSite=Lax` gesetzt |
-| LLM-Whitelist | `overall_risk` und `severity` werden gegen Enum geprüft – Prompt Injection landet nicht in der DB |
+| Dedizierter Service-User | Läuft als unprivilegierter System-User `wazuh-ai-analyzer` (kein root), Lesezugriff auf die Alerts per ACL oder Gruppe |
+| systemd-Sandbox | `ProtectSystem=strict`, keine Capabilities, Seccomp-Filter, `/var/ossec` bis auf das Alert-Verzeichnis ausgeblendet; Schreibzugriff nur auf `data/` (`systemd-analyze security` 1.2) |
+| Login-Pflicht | Jede API-Route erfordert eine Session (Ausnahmen: Session-Abfrage und Login); Seiten leiten zum Login um |
+| Passwort-Hashing | Werkzeug-Hash – Klartext wird nie gespeichert; auch ein unbekannter Benutzername kostet eine Hash-Prüfung |
+| Brute-Force-Schutz | `LOGIN_MAX_ATTEMPTS` Fehlversuche je Client in 60 s, danach 429 |
+| Sessions | Serverseitig (`web_sessions`), 256-Bit-IDs, neue ID bei jedem Login, Logout löscht die Session |
+| Cookies | `__Host-`-Präfix, `HttpOnly`, `Secure`, `SameSite=Strict` |
+| CSRF | Same-Origin-Prüfung und Token im Header für jeden schreibenden Request, auch für den Login |
+| Header | Strikte CSP ohne `unsafe-inline`/`unsafe-eval`, `X-Frame-Options: DENY`, HSTS, `no-store` |
+| Proxy-Header | `X-Forwarded-For` wird nur mit `TRUSTED_PROXY_HOPS` und nur von erlaubten Proxys ausgewertet |
+| Antwort-Whitelist | `overall_risk` und `severity` werden gegen Enum geprüft – Prompt Injection landet nicht in der DB |
 | Prompt-Isolation | Alert-Felder (`full_log`, Agent, Benutzer, IP …) sind angreiferbeeinflussbar: Steuer-/Formatzeichen und Zeilenumbrüche werden entfernt, alles ist längenbegrenzt und geht nur als JSON-Zeile in einen Datenblock mit zufälligen Markierungen pro Anfrage; System- und Prompt-Text erklären den Block zu unvertrauenswürdigen Daten |
-| Antwort-Schema | Die Modellantwort wird strikt geprüft (`validate_result`): nur `summary`/`overall_risk`/`findings`, Enums per Whitelist, Texte bereinigt und begrenzt, `affected_agents`/`rule_ids` nur aus dem Batch, max. 50 Findings. Falsche Form → wie unlesbare Antwort (begrenzte Wiederholung). Stuft das Modell eine Regel mit Level ≥ 12 als `info`/`low` ein, wird das nur geloggt und in `runtime.suspicious_downgrades` gezählt |
+| Antwort-Schema | Die Modellantwort (Modus `llm`) wird strikt geprüft (`validate_result`): nur `summary`/`overall_risk`/`findings`, Enums per Whitelist, Texte bereinigt und begrenzt, `affected_agents`/`rule_ids` nur aus dem Batch, max. 50 Findings. Falsche Form → wie unlesbare Antwort (begrenzte Wiederholung). Stuft das Modell eine Regel mit Level ≥ 12 als `info`/`low` ein, wird das nur geloggt und in `runtime.suspicious_downgrades` gezählt |
 | noindex Meta-Tag | Suchmaschinen indexieren das Dashboard nicht |
 | Generischer Titel | `Security Dashboard` statt produktspezifischer Name (erschwert Shodan-Fingerprinting) |
 | WAL-Modus | SQLite Write-Ahead Logging – keine "database is locked" Fehler unter Last |
@@ -408,27 +278,32 @@ ssh -L 8765:127.0.0.1:8765 user@wazuh-server
 ```bash
 # Nginx mit Let's Encrypt (certbot)
 apt-get install -y nginx certbot python3-certbot-nginx
-certbot --nginx -d wazuh-ai.deine-domain.de
+certbot --nginx -d wazuh-ai.example.org
 ```
 
-Nginx-Konfiguration wie im Abschnitt "Als Subdomain verfügbar machen" oben.
+Nginx-Konfiguration wie im Abschnitt [Hinter einem Reverse Proxy](#hinter-einem-reverse-proxy) oben.
 
 ---
 
-## Technik
+## Aufbau des Repos
+
+| Pfad | Inhalt |
+|---|---|
+| `wazuh_ai_analyzer/` | der Dienst: `config`, `ingest/` (Tail, Nachholen, Lesestelle, Bereinigung), `analysis/` (Backends `llm` und `decision`), `pipeline/` (Retry-Queue, Quota-Gates, Worker), `storage/` (Schema mit additiven Migrationen, eingefrorene Lese-Schnittstelle), `web/` (waitress + Flask: Auth, Sessions, CSRF, CSP, API) |
+| `ui/` | Dashboard: Vite + Svelte 5 + kern, Vitest und Playwright |
+| `deploy/` | systemd-Unit, Drop-ins für Container, Beispiel-Konfiguration, Installer |
+| `scripts/` | `build_release.py` (reproduzierbares Tarball), `evaluate.py` (Vergleich `decision` gegen `llm`) |
+| `docs/` | Installation, Konfiguration, Web-Layer, Decision-API, Release, Auswertungen |
+| `tests/v2/` | Unit-, Vertrags- (DB-Schema, Lesestelle, API-Schlüssel) und Pipeline-Tests |
 
 | Komponente | Details |
 |---|---|
-| Backend | Python 3 + Flask |
-| KI | Google Gemini 1.5 Flash (REST API, kostenlos) |
-| Datenbank | SQLite (WAL-Modus, multi-threaded sicher) |
-| Frontend | Vanilla JS, kein Framework |
-| Service | systemd, läuft als dedizierter unprivilegierter User (MemoryLimit 256M, CPUQuota 25%) |
-| Auth | Session-basiert, pbkdf2:sha256, Brute-Force-Schutz |
-| Proxy-Support | Werkzeug ProxyFix (X-Forwarded-For) |
-| Log-Rotation | Watcher liest die alte Datei zu Ende, Neustart-Wiederaufnahme über Datei-Identität (Hash der ersten Zeile) |
-| Fehlerbehandlung | Persistente Retry-Queue (SQLite) mit Backoff und automatischem Resume |
-| Historische Analyse | Nachhol-Abschnitte im Watermark, resumable nach Neustart |
+| Backend | Python ≥ 3.11, Flask hinter waitress, `mypy --strict` |
+| KI | Gemini über REST (`requests`), Modus `llm` oder `decision` |
+| Datenbank | SQLite (WAL); das Schema ist eine öffentliche Lese-Schnittstelle und ändert sich nur additiv |
+| Frontend | Svelte 5 + [kern](https://github.com/Mozra-the-great/kern), strikte CSP ohne Inline-Code |
+| Service | systemd-Sandbox (u. a. `ProtectSystem=strict`, `CapabilityBoundingSet=`, `SystemCallFilter=@system-service`) |
+| CI | pytest, mypy, ruff, ShellCheck, CodeQL, pip-audit, npm audit, gitleaks, reproduzierbarer Release-Build |
 
 ---
 

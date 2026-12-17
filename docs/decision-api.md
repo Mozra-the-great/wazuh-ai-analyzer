@@ -46,8 +46,14 @@ first: a `google.rpc.QuotaFailure` whose `quotaId` names a per-day limit waits a
 hour, one that names a per-minute limit waits the `google.rpc.RetryInfo` `retryDelay`
 (at least 1 second, at most a day) or 65 seconds. Without usable details the text decides:
 explicit per-minute wording waits like a per-minute limit, any other mention of a daily
-or quota limit waits an hour, anything else 65 seconds. A 5xx is `transient`; a 400 that
-mentions the API key or a failed precondition is `config`; any other 400 is `permanent`.
+or quota limit waits an hour, anything else 65 seconds. The text is logged and stored on one
+line and capped at 300 characters, after it has decided the wait. A 5xx (and a 408 or 425) is
+`transient` whatever its body says, also a body that mentions a quota: only a 429 closes the
+quota gate. Its text is scrubbed, then cut to 200 characters, and a numeric `Retry-After` is
+honoured up to a day. A 400 that mentions the API key or a failed precondition is `config`;
+any other 400 is `permanent`. Both modes share this classification; the tests pin it for
+every plausible body shape (`google.rpc` error JSON, a proxy's HTML page, an empty body:
+`tests/v2/unit/test_upstream_errors.py`, the 429 cases in `tests/v2/quota_support.py`).
 `python -m wazuh_ai_analyzer probe-decision` records the real answers (below).
 
 ## How a batch is analysed
@@ -145,9 +151,10 @@ that is roughly 0.26 M input tokens a day: far below the free tier (10,000 RPD, 
 about $0.03 a day at the paid price. Groups with more samples cost more tokens, so this is a
 lower bound; the shadow run (#81) gives the real request count.
 
-Still open: no HTTP 429 and no 5xx was seen, so their bodies and a `Retry-After` remain
-unverified (provoking a 429 would mean exceeding 200 RPM on the shared project, which was
-not done). The calibration of the thresholds stays with #89.
+Still open: no HTTP 429 and no 5xx of the Decisions API was seen, so their bodies and a
+`Retry-After` remain unverified against the real API (provoking a 429 would mean exceeding
+200 RPM on the shared project, which was not done). The analyzer does not depend on them:
+the classification above is defensive and covered by tests for both modes. The calibration of the thresholds stays with #89.
 
 ## Safety blocks in `llm` mode (#97)
 
@@ -199,8 +206,8 @@ for a human to look at the batch.
   below the thresholds despite Wazuh level 7 or higher is named in the summary.
 - A non-safety HTTP 400 for one group fails the whole batch as `permanent` (counted in
   `dropped_permanent`, with the usual streak guard that turns three in a row into `config`).
-  This is deliberate: a request that the API refuses systematically must raise the existing
-  `WazuhAiAnalyseFehlerquote` alert instead of filling the dashboard with placeholders.
-- After a rollback to `analyzer.py`, its `SELECT b.*` on `/api/batches` also returns the
+  This is deliberate: a request that the API refuses systematically must show up in the
+  error-rate monitoring of the operator instead of filling the dashboard with placeholders.
+- After a rollback to the former `analyzer.py`, its `SELECT b.*` on `/api/batches` also returns the
   scratch column `decision_partial` (validated probabilities only, `NULL` once a batch is
   done or failed).

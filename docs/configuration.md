@@ -1,8 +1,8 @@
 # Configuration (rewrite, `wazuh_ai_analyzer`)
 
 The service is configured through environment variables only. All 34 variables of the
-legacy `analyzer.py` keep their names and defaults, so an existing env file works
-unchanged. The configuration is parsed and validated once at startup.
+former single-file service (`analyzer.py`, removed after 2.2.0) keep their names and
+defaults, so an existing env file works unchanged. The configuration is parsed and validated once at startup.
 
 ```sh
 python -m wazuh_ai_analyzer check-config      # validate and print the effective settings
@@ -11,8 +11,8 @@ python -m wazuh_ai_analyzer migrate           # create or migrate the database
 python -m wazuh_ai_analyzer run               # ingest + analysis until SIGTERM/SIGINT
 ```
 
-`run` migrates the database first, so `migrate` is optional before it. Until the web layer
-(#86) lands, `run` serves no dashboard; the deployed service is still `analyzer.py`.
+`run` migrates the database first, so `migrate` is optional before it, and serves the
+dashboard (see [web.md](web.md)).
 `ANALYSIS_MODE=decision` runs the Gemini Decision 1 backend (#88); see
 [decision-api.md](decision-api.md). `python -m wazuh_ai_analyzer probe-decision` makes one
 real call with a made-up alert group (needs the API key, never part of CI).
@@ -30,7 +30,7 @@ Exit codes: `0` ok, `1` runtime failure (database, file system), `78` invalid co
   guessing, so a security setting cannot flip silently.
 - Secrets are held in a wrapper whose `repr` is `***` and are masked in logs.
 
-## Differences from `analyzer.py`
+## Differences from the former `analyzer.py`
 
 | Variable | Change |
 | --- | --- |
@@ -172,12 +172,13 @@ environment cannot change:
 The database schema is a public read interface for external tools (for example a metrics
 exporter that reads `analyses.db` directly). Changes are additive only; see
 `wazuh_ai_analyzer/storage/contract.py` and `tests/v2/contract/`. `python -m wazuh_ai_analyzer migrate` creates or migrates the
-database in place. The previous release keeps working on a migrated database, which is
-the rollback path (`tests/v2/rollback/`).
+database in place. A previous 2.x release that knows the schema version keeps working on a
+migrated database; see "Roll back" in [install.md](install.md).
 
 Schema version 4 (#97) adds `batches.max_level` (the highest Wazuh level of a batch, `0` for
-batches written by `analyzer.py`). The retry queue takes live batches first, then the highest
+batches written by the former `analyzer.py`). The retry queue takes live batches first, then the highest
 level, then the newest, so a flood of low-level alerts cannot keep a severe batch waiting
 until it expires. A 2.x release older than version 4 refuses such a database
 (`SchemaTooNewError`): going back to one of them needs the backup taken before the upgrade.
-Going back to `analyzer.py` keeps working (it ignores the column).
+The former `analyzer.py` ignored the column; going back to it is no longer tested (see
+[install.md](install.md), "Roll back").

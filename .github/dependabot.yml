@@ -23,12 +23,6 @@ version: 2
 # requirements.in as the manifest, so a bump of a pin there is proposed as a change
 # of both files.
 #
-# Known limitation: checksums.sha256 lists the sha256 of requirements.txt, and a
-# Dependabot PR does not update it, so the `lint` job fails on such a PR ("checksums.sha256
-# matches the tracked files"). Fix it on the PR branch before merging:
-#   git fetch origin <branch> && git checkout <branch>
-#   sha256sum --text analyzer.py static/index.html requirements.txt > checksums.sha256
-#   git commit -am "chore(deps): refresh checksums.sha256" && git push
 # If a pip-compile run ever fails in Dependabot (e.g. a resolution conflict), bump the
 # pin by hand with the command in requirements.in.
 updates:
@@ -72,8 +66,7 @@ updates:
       default-days: 7
     commit-message:
       prefix: "chore(deps)"
-    # One PR per week for all pip bumps: each of them needs the same manual
-    # checksums.sha256 refresh (see above), so one PR means one refresh.
+    # One PR per week for all pip bumps.
     groups:
       python-dependencies:
         patterns:

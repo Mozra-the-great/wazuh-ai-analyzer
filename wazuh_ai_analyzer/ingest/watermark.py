@@ -1,9 +1,10 @@
 """The persistent ingest position: `watermark.json`, format version 2 (#44).
 
-The file is shared with the legacy `analyzer.py`, in both directions: a cutover
-continues where the old code stopped, and a rollback continues where the new
-code stopped. The layout below is therefore frozen (keys, their order, the
-digest algorithm in `archives.line_digest`):
+The layout is that of the former single-file service (`analyzer.py`, removed in #91):
+an upgrade from it continues where the old code stopped, and a rollback to a release
+that still ships it continues where the new code stopped. The layout below is
+therefore frozen (keys, their order, the digest algorithm in `archives.line_digest`;
+tests/v2/contract/test_watermark_layout.py):
 
     {
       "version": 2,

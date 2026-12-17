@@ -22,11 +22,12 @@ Versions:
   so a retry does not pay for them twice. Scratch data, not part of the read interface.
 * 4 - `batches.max_level` (#97): the highest Wazuh level in the batch, so the retry queue can
   take the most urgent batch first. Rows that wait for an analysis are filled in; the
-  analyzer before this version (`analyzer.py`) leaves it at 0.
+  former single-file service (`analyzer.py`) left it at 0.
 
 A release older than version 4 refuses a version 4 database (`SchemaTooNewError`), so going
-back to a 2.x release needs the database backup that the upgrade guide asks for; going back
-to `analyzer.py` keeps working on the migrated database.
+back to a 2.x release needs the database backup that the upgrade guide asks for. The former
+`analyzer.py` (removed in #91) ignored the added columns; that direction is no longer tested,
+so a rollback to it uses the pre-upgrade backup too.
 """
 
 from __future__ import annotations
