@@ -265,6 +265,34 @@ def test_garbage_session_cookies_are_just_unauthenticated(web: WebEnv, value: st
     assert web.client.get("/api/stats").status_code == 401
 
 
+def legacy_flask_cookie(key: bytes) -> str:
+    """A session cookie exactly as the former `analyzer.py` issued it: Flask's signed
+    client-side session, signed with the same `session.key` the new layer keeps."""
+    from flask import Flask
+    from flask.sessions import SecureCookieSessionInterface
+
+    legacy_app = Flask("legacy")
+    legacy_app.secret_key = key
+    serializer = SecureCookieSessionInterface().get_signing_serializer(legacy_app)
+    assert serializer is not None
+    payload = {"authenticated": True, "user": USER, "expires_at": 4_102_444_800.0}
+    return str(serializer.dumps(payload))
+
+
+def test_a_valid_session_cookie_of_the_legacy_service_is_rejected_cleanly(web: WebEnv) -> None:
+    """After an upgrade a browser still sends the old, correctly signed Flask cookie: it
+    grants nothing, causes no error, and the login works as usual (#91, step 4)."""
+    web.client.set_cookie("session", legacy_flask_cookie(web.key), domain=HOST)
+    assert web.client.get("/api/stats").status_code == 401
+    page = web.client.get("/")
+    assert page.status_code == 302
+    assert page.headers["Location"].startswith("/login")
+    assert web.client.get("/api/session").status_code == 200
+    assert web.login().status_code == 200
+    assert web.client.get("/api/stats").status_code == 200
+    assert web.sessions.count() == 1
+
+
 def test_session_fixation_a_planted_cookie_is_never_adopted(web: WebEnv) -> None:
     planted = "A" * 43
     web.client.set_cookie("__Host-wai_session", planted, domain=HOST)
