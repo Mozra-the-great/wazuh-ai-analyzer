@@ -33,7 +33,8 @@ ANALYSIS_MODES: Final[tuple[str, ...]] = get_args(AnalysisMode)
 #   expired  : 'expired:%'  OR 'seit %h nicht analysierbar%'
 #   dropped  : 'permanent:%' OR 'bad_response nach%'
 #   other    : everything else, including NULL
-# The texts are German and stay word for word the same as in analyzer.py.
+# The texts are German and stay word for word those of the former analyzer.py; they are
+# pinned in tests/v2/contract/test_exporter_queries.py.
 LAST_ERROR_MESSAGE_MAX: Final = 300
 
 ERROR_REASON_EXPIRED: Final = "expired"

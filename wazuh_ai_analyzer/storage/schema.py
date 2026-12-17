@@ -14,7 +14,7 @@ Rules (C2, C3, R1, R2, R6):
 
 Versions:
 
-* 1 - adopt the schema of the legacy `analyzer.py` (also for databases that
+* 1 - adopt the schema of the former `analyzer.py` (also for databases that
   predate the retry columns of #43, and for a database that does not exist yet).
 * 2 - rewrite additions: `batches.mode`, `batches.decision_version`,
   `findings.confidence`, `findings.decision`, table `web_sessions`.
@@ -44,7 +44,7 @@ from .db import Database
 
 log = logging.getLogger(__name__)
 
-# ── version 1: the schema of the legacy analyzer.py ──────────────────────────
+# ── version 1: the schema of the former analyzer.py ──────────────────────────
 _V1_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS batches (

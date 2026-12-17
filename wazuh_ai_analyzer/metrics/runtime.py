@@ -2,7 +2,7 @@
 
 There is no metrics endpoint in the app (that would be a new feature). External
 monitoring reads the database (see `storage.contract`); the dashboard reads this
-block. Its keys and their order are those of `analyzer.py`'s `_stats`, followed by
+block. Its keys and their order are those of the former `analyzer.py`'s `_stats`, followed by
 the counters that are new in the rewrite.
 """
 

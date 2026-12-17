@@ -1,6 +1,6 @@
 """The `llm` analysis mode: Gemini `generateContent` over plain REST (#85).
 
-Feature parity with `analyzer.py`: the same request (model, temperature, JSON
+Feature parity with the former `analyzer.py`: the same request (model, temperature, JSON
 response mode, separate system instruction), the same answer validation and the
 same error classification, including the German `last_error` texts.
 

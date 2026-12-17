@@ -2,7 +2,7 @@
 
 Every final failure ends in exactly one of `dropped_permanent`,
 `dropped_bad_response` or `expired`, and in `errors`, so `errors` can always be
-explained. The names are those of `analyzer.py`.
+explained. The names are those of the former `analyzer.py`.
 """
 
 from __future__ import annotations
