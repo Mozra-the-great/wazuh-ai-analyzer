@@ -27,7 +27,7 @@ from pathlib import Path
 import hashlib
 import hmac
 import secrets
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from flask import Flask, jsonify, request, abort, send_from_directory, session, redirect, url_for, make_response
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.exceptions import NotFound
@@ -262,13 +262,23 @@ def _safe_next_path(next_url: str) -> str:
     """Only allow local, relative redirect targets (post-login `next` param).
 
     A leading "/" alone isn't enough: "//evil.com" and "/\\evil.com" are
-    scheme-relative URLs that browsers resolve to an external host, and
-    urlparse().netloc catches those plus any URL that smuggles in a scheme.
+    scheme-relative URLs that browsers resolve to an external host. Browsers also
+    drop tabs/newlines and treat "\\" like "/", so "/<TAB>\\evil.com" would turn
+    into "//evil.com" as well: backslashes and control characters fall back to
+    "/" entirely. urlparse().netloc catches the rest, including any URL that
+    smuggles in a scheme. Same rules as wazuh_ai_analyzer.web.auth.safe_next_path.
     """
-    if not next_url.startswith("/") or next_url.startswith("//") or next_url.startswith("/\\"):
+    if not next_url or len(next_url) > 2048:
         return "/"
-    parsed = urlparse(next_url)
-    if parsed.scheme or parsed.netloc:
+    if not next_url.startswith("/") or next_url.startswith(("//", "/\\")):
+        return "/"
+    if "\\" in next_url or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in next_url):
+        return "/"
+    try:
+        parsed = urlparse(next_url)
+    except ValueError:
+        return "/"
+    if parsed.scheme or parsed.netloc or parsed.path.startswith("//"):
         return "/"
     return next_url
 
@@ -290,7 +300,8 @@ def require_login():
     if not _is_authenticated():
         if request.path.startswith("/api/"):
             return jsonify({"error": "Unauthorized"}), 401
-        return redirect(f"/login?next={request.path}")
+        # `next` is URL-encoded and limited to a local path (checked again on login).
+        return redirect("/login?" + urlencode({"next": _safe_next_path(request.path)}))
 
 # ─── Login / Logout routes ────────────────────────────────────────────────────
 @app.route("/login", methods=["GET", "POST"])
