@@ -120,14 +120,70 @@ def quota_message(resp: HttpResponse, scrub: Callable[[str], str]) -> str:
     return scrub(str(message))
 
 
+# Detail types of a Gemini 429 body, and the wording that names the limit.
+_RETRY_INFO_TYPE: Final = "google.rpc.RetryInfo"
+_QUOTA_FAILURE_TYPE: Final = "google.rpc.QuotaFailure"
+_DURATION: Final = re.compile(r"([0-9]{1,9}(?:\.[0-9]{1,9})?)s")
+_DAILY_TEXT: Final = ("per day", "per-day", "daily")
+_MINUTE_TEXT: Final = ("per minute", "per-minute")
+
+
+def _retry_delay_seconds(value: object) -> float:
+    """`RetryInfo.retryDelay` ("35s") in seconds, capped like `Retry-After`; 0 if unusable."""
+    parsed = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    return min(float(parsed.group(1)), RETRY_AFTER_MAX) if parsed else 0.0
+
+
+def _quota_details(resp: HttpResponse) -> tuple[float, bool, bool]:
+    """`(retryDelay seconds, PerDay seen, PerMinute seen)` of a 429 body; malformed = absent."""
+    try:
+        body = resp.json()
+    except Exception:
+        return 0.0, False, False
+    error = body.get("error") if isinstance(body, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, list):
+        return 0.0, False, False
+    delay, daily, minute = 0.0, False, False
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        kind = str(detail.get("@type", "")).rsplit("/", 1)[-1]
+        violations = detail.get("violations")
+        if kind == _RETRY_INFO_TYPE:
+            delay = max(delay, _retry_delay_seconds(detail.get("retryDelay")))
+        elif kind == _QUOTA_FAILURE_TYPE and isinstance(violations, list):
+            for violation in violations:
+                quota_id = violation.get("quotaId") if isinstance(violation, dict) else None
+                lowered = quota_id.lower() if isinstance(quota_id, str) else ""
+                daily = daily or "perday" in lowered
+                minute = minute or "perminute" in lowered
+    return delay, daily, minute
+
+
+def _quota_wait(resp: HttpResponse, lowered: str) -> float:
+    """Wait after a 429 without `Retry-After`: body ids, then text; unclear means daily."""
+    delay, daily_id, minute_id = _quota_details(resp)
+    says_daily = any(word in lowered for word in _DAILY_TEXT)
+    if daily_id:
+        daily = True
+    elif minute_id:
+        daily = says_daily  # ids and text disagree: the longer wait
+    else:
+        words = any(word in lowered for word in _DAILY_QUOTA_WORDS)
+        says_minute = any(word in lowered for word in _MINUTE_TEXT)
+        daily = says_daily or (words and not says_minute)
+    if daily:
+        return max(DAILY_QUOTA_WAIT, delay)
+    return delay if delay > 0 else MINUTE_QUOTA_WAIT
+
+
 def quota_failure(resp: HttpResponse, scrub: Callable[[str], str]) -> BackendFailure:
-    """A 429 as a `quota` failure: the wait is `Retry-After`, else a day's or a minute's worth."""
+    """A 429 as a `quota` failure: wait from `Retry-After`, the body's details, or the text."""
     retry_after = retry_after_seconds(resp)
     message = quota_message(resp, scrub)
     if retry_after <= 0:
-        lowered = message.lower()
-        daily = any(word in lowered for word in _DAILY_QUOTA_WORDS)
-        retry_after = DAILY_QUOTA_WAIT if daily else MINUTE_QUOTA_WAIT
+        retry_after = _quota_wait(resp, message.lower())
     return BackendFailure("quota", message, retry_after)
 
 
