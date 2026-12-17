@@ -255,6 +255,151 @@ def test_429_with_an_odd_body_uses_the_text() -> None:
     assert f.retry_after == 3600
 
 
+PER_MINUTE_ID = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+PER_DAY_ID = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+PER_MINUTE_TEXT = "Quota exceeded: limit 15 per minute. Please retry in 35s."
+PER_DAY_TEXT = "Quota exceeded: limit 50 per day."
+AMBIGUOUS = "You exceeded your current quota"
+RETRY_INFO = "type.googleapis.com/google.rpc.RetryInfo"
+QUOTA_FAILURE = "type.googleapis.com/google.rpc.QuotaFailure"
+
+
+def quota_429(
+    message: str = AMBIGUOUS,
+    *,
+    delay: object = None,
+    quota_ids: tuple[str, ...] = (),
+    headers: dict[str, str] | None = None,
+) -> FakeResponse:
+    """A synthetic 429 in the shape of Google's error details."""
+    details: list[dict[str, object]] = []
+    if delay is not None:
+        details.append({"@type": RETRY_INFO, "retryDelay": delay})
+    if quota_ids:
+        violations = [{"quotaId": quota_id} for quota_id in quota_ids]
+        details.append({"@type": QUOTA_FAILURE, "violations": violations})
+    error = {"message": message, "details": details}
+    return FakeResponse(429, {"error": error}, headers=headers)
+
+
+def raw_429(details: object) -> FakeResponse:
+    return FakeResponse(429, {"error": {"message": AMBIGUOUS, "details": details}})
+
+
+# (response, lowest wait, highest wait) of a 429 without a usable `Retry-After` header.
+QUOTA_429_CASES = [
+    pytest.param(
+        quota_429(PER_MINUTE_TEXT, delay="35s", quota_ids=(PER_MINUTE_ID,)),
+        35.0,
+        65.0,
+        id="minute-with-the-provider-delay",
+    ),
+    pytest.param(
+        quota_429(PER_MINUTE_TEXT, quota_ids=(PER_MINUTE_ID,)),
+        65.0,
+        65.0,
+        id="minute-without-delay",
+    ),
+    pytest.param(
+        quota_429(PER_MINUTE_TEXT, delay="120s", quota_ids=(PER_MINUTE_ID,)),
+        120.0,
+        120.0,
+        id="minute-with-a-longer-delay",
+    ),
+    pytest.param(
+        quota_429(PER_DAY_TEXT, delay="35s", quota_ids=(PER_MINUTE_ID, PER_DAY_ID)),
+        3600.0,
+        3600.0,
+        id="daily-id-beats-minute-id-and-delay",
+    ),
+    pytest.param(
+        quota_429(PER_DAY_TEXT, delay="7200s", quota_ids=(PER_DAY_ID,)),
+        7200.0,
+        7200.0,
+        id="daily-with-a-longer-delay",
+    ),
+    pytest.param(
+        quota_429(delay="35s"),
+        3600.0,
+        3600.0,
+        id="delay-only-ambiguous-text-stays-daily",
+    ),
+    pytest.param(
+        quota_429(PER_DAY_TEXT, delay="35s", quota_ids=(PER_MINUTE_ID,)),
+        3600.0,
+        3600.0,
+        id="minute-id-with-daily-text",
+    ),
+    pytest.param(
+        quota_429(PER_MINUTE_TEXT, delay="35s"),
+        35.0,
+        65.0,
+        id="delay-only-minute-text",
+    ),
+]
+
+
+BAD_DELAYS: list[object] = ["-5s", "inf", "35", "0s", 35, ["35s"], "9" * 30 + "s"]
+JUNK_DETAILS: list[object] = [1, None, ["y"], {"@type": 5}]
+UNKNOWN_DETAIL: dict[str, object] = {
+    "@type": "type.example.invalid/Other",
+    "retryDelay": "35s",
+    "violations": [{"quotaId": PER_MINUTE_ID}],
+}
+HOSTILE_429_CASES = [
+    pytest.param(raw_429("x"), 3600.0, id="details-not-a-list"),
+    pytest.param(raw_429(JUNK_DETAILS), 3600.0, id="details-with-junk-items"),
+    pytest.param(raw_429([UNKNOWN_DETAIL]), 3600.0, id="unknown-detail-type-is-ignored"),
+    pytest.param(
+        raw_429([{"@type": QUOTA_FAILURE, "violations": [None, 3, {"quotaId": 5}]}]),
+        3600.0,
+        id="junk-violations",
+    ),
+    pytest.param(
+        FakeResponse(429, ["x"], text="Quota exceeded per minute"), 65.0, id="body-not-an-object"
+    ),
+    pytest.param(FakeResponse(429, text="not json"), 65.0, id="body-not-json"),
+    pytest.param(
+        quota_429(PER_MINUTE_TEXT, delay="999999999s", quota_ids=(PER_MINUTE_ID,)),
+        86400.0,
+        id="huge-delay-is-capped",
+    ),
+    *[
+        pytest.param(
+            quota_429(PER_MINUTE_TEXT, delay=bad, quota_ids=(PER_MINUTE_ID,)),
+            65.0,
+            id=f"bad-delay-{index}",
+        )
+        for index, bad in enumerate(BAD_DELAYS)
+    ],
+]
+
+
+@pytest.mark.parametrize(("response", "low", "high"), QUOTA_429_CASES)
+def test_a_429_is_classified_by_its_details_before_its_words(
+    response: FakeResponse, low: float, high: float
+) -> None:
+    f = failure_of(backend(response))
+    assert f.kind == "quota"
+    assert low <= f.retry_after <= high
+
+
+@pytest.mark.parametrize(("response", "wait"), HOSTILE_429_CASES)
+def test_malformed_429_details_fall_back_to_the_text(
+    response: FakeResponse, wait: float
+) -> None:
+    f = failure_of(backend(response))
+    assert (f.kind, f.retry_after) == ("quota", wait)
+    assert 0 < f.retry_after <= 86400
+
+
+@pytest.mark.parametrize(("header", "wait"), [("30", 30), ("120", 120), ("1e12", 86400)])
+def test_an_explicit_retry_after_still_wins_over_the_details(header: str, wait: float) -> None:
+    for quota_ids in ((PER_MINUTE_ID,), (PER_DAY_ID,)):
+        response = quota_429(delay="35s", quota_ids=quota_ids, headers={"Retry-After": header})
+        assert failure_of(backend(response)).retry_after == wait
+
+
 def test_backend_log_lines_are_scrubbed_by_the_filter(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
