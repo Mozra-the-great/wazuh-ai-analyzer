@@ -7,10 +7,10 @@ the ingest layer as cleaned, length-capped values inside the groups built here.
 `sanitize_group` re-cleans groups read back from the database (older versions
 stored them uncleaned), so the analysis backends never see a raw alert field.
 
-The behaviour is a faithful port of `analyzer.py` (`_clean_text`, `group_alerts`,
-`_sanitize_group`): the differential tests compare both on the same input, because
-the JSON of the groups is stored in `batches.raw_groups` and must not change with
-the rewrite.
+The behaviour is a faithful port of the former `analyzer.py` (`_clean_text`,
+`group_alerts`, `_sanitize_group`; differential tests compared both on the same input
+until its removal in #91), because the JSON of the groups is stored in
+`batches.raw_groups` and must not change with the rewrite.
 
 One addition over the legacy grouping (#118-#120): alerts of three families (file
 integrity, dpkg log, vulnerability detector) also leave a short, whitelisted *fact*

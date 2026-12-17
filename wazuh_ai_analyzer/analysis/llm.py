@@ -57,6 +57,7 @@ RETRY_AFTER_MAX: Final = 86400.0
 DAILY_QUOTA_WAIT: Final = 3600.0
 MINUTE_QUOTA_WAIT: Final = 65.0
 RETRY_DELAY_MIN: Final = 1.0  # a near-zero `retryDelay` must not cause back-to-back retries
+QUOTA_MESSAGE_MAX: Final = 300  # the provider's 429 text as logged and stored
 # Last resort when the 429 body names no limit: words that hint at a daily quota, and
 # wording that clearly names the window. "quota" alone is ambiguous (#149): the provider's
 # per-minute message contains it too, so explicit per-minute wording wins over it.
@@ -182,9 +183,11 @@ def quota_wait(resp: HttpResponse, message: str) -> float:
     """The wait after a 429 without `Retry-After` (#149).
 
     The limit is named by the body's `QuotaFailure` ids first and by the message text
-    only as a last resort; an unclear 429 counts as daily. A daily limit waits at least
-    `DAILY_QUOTA_WAIT` (a daily 429 may carry a short `retryDelay` too), a per-minute
-    limit waits the `retryDelay`, else `MINUTE_QUOTA_WAIT`.
+    only as a last resort: a text that mentions a quota, a day or exhaustion without
+    naming a per-minute window counts as daily; a text with none of these words (an
+    empty or plain "Too Many Requests" body) waits like a per-minute limit. A daily
+    limit waits at least `DAILY_QUOTA_WAIT` (a daily 429 may carry a short `retryDelay`
+    too), a per-minute limit waits the `retryDelay`, else `MINUTE_QUOTA_WAIT`.
     """
     details = quota_details(resp)
     lowered = message.lower()
@@ -204,12 +207,16 @@ def quota_wait(resp: HttpResponse, message: str) -> float:
 
 def quota_failure(resp: HttpResponse, scrub: Callable[[str], str]) -> BackendFailure:
     """A 429 as a `quota` failure: the wait is `Retry-After`, else from the body's details
-    or its text (`quota_wait`)."""
+    or its text (`quota_wait`).
+
+    The whole message decides the wait (the provider names the limit late in a long
+    text); the failure carries it on one line and capped, because it is logged as is.
+    """
     retry_after = retry_after_seconds(resp)
     message = quota_message(resp, scrub)
     if retry_after <= 0:
         retry_after = quota_wait(resp, message)
-    return BackendFailure("quota", message, retry_after)
+    return BackendFailure("quota", " ".join(message.split())[:QUOTA_MESSAGE_MAX], retry_after)
 
 
 # `finishReason` values of a candidate that the provider cut off for content reasons.

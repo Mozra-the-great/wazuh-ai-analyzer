@@ -87,10 +87,57 @@ def test_batches_and_findings_columns_are_frozen(database: Database) -> None:
     assert columns(database, "findings") == FINDINGS_COLUMNS
 
 
-def test_the_migration_only_adds_columns_to_a_legacy_database(az: Any, tmp_path: Path) -> None:
+# The schema the former single-file service (`analyzer.py`, removed in #91) created,
+# word for word. Installations that upgrade from it start from this database.
+LEGACY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS batches (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at    TEXT    NOT NULL,
+    alert_count   INTEGER NOT NULL,
+    raw_groups    TEXT    NOT NULL,
+    summary       TEXT,
+    overall_risk  TEXT    DEFAULT 'unknown',
+    status        TEXT    DEFAULT 'pending',
+    source        TEXT    DEFAULT 'live',
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    next_attempt  REAL,
+    first_error_at TEXT,
+    last_error    TEXT,
+    claimed_at    REAL,
+    bad_responses INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS findings (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id        INTEGER NOT NULL,
+    title           TEXT    NOT NULL,
+    severity        TEXT    NOT NULL,
+    description     TEXT    NOT NULL,
+    recommendation  TEXT    NOT NULL,
+    affected_agents TEXT,
+    rule_ids        TEXT,
+    FOREIGN KEY (batch_id) REFERENCES batches(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
+CREATE INDEX IF NOT EXISTS idx_findings_batch    ON findings(batch_id);
+CREATE INDEX IF NOT EXISTS idx_batches_created   ON batches(created_at);
+CREATE INDEX IF NOT EXISTS idx_batches_source    ON batches(source);
+CREATE INDEX IF NOT EXISTS idx_batches_retry ON batches(status, next_attempt);
+"""
+
+
+def test_the_migration_only_adds_columns_to_a_legacy_database(tmp_path: Path) -> None:
     """Every column of the legacy schema is still there, with an identical definition."""
-    legacy = Database(az.DB_PATH)  # built by the legacy init_db()
+    path = tmp_path / "legacy" / "analyses.db"
+    path.parent.mkdir()
+    with sqlite3.connect(path) as conn:
+        conn.executescript(LEGACY_SCHEMA)
+    conn.close()
+    legacy = Database(path)
     before = {table: columns(legacy, table) for table in ("batches", "findings")}
+    assert [c[0] for c in before["batches"]] == [c[0] for c in BATCHES_COLUMNS[:14]]
+    assert [c[0] for c in before["findings"]] == [c[0] for c in FINDINGS_COLUMNS[:8]]
     migrate(legacy)
     added = {"batches": 4, "findings": 2}
     for table in before:
@@ -102,6 +149,9 @@ def test_the_migration_only_adds_columns_to_a_legacy_database(az: Any, tmp_path:
     migrate(fresh)
     assert columns(legacy, "batches") == columns(fresh, "batches")
     assert columns(legacy, "findings") == columns(fresh, "findings")
+    with legacy.reader() as conn:
+        indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert indexes >= LEGACY_INDEXES
 
 
 def test_tables_stay_autoincrement(database: Database) -> None:
@@ -145,9 +195,16 @@ def test_created_at_is_iso_8601_utc_with_seconds(repo: Repository, clock: FakeCl
     assert parsed.timestamp() == clock.now
 
 
-@pytest.mark.parametrize("timestamp", [0.0, 1_700_000_000.4, 1_790_000_000.999])
-def test_created_at_format_equals_the_legacy_format(az: Any, timestamp: float) -> None:
-    assert contract.iso_utc(timestamp) == az._iso(timestamp)
+@pytest.mark.parametrize(
+    ("timestamp", "legacy"),  # recorded from the legacy implementation before its removal
+    [
+        (0.0, "1970-01-01T00:00:00+00:00"),
+        (1_700_000_000.4, "2023-11-14T22:13:20+00:00"),
+        (1_790_000_000.999, "2026-09-21T14:13:20+00:00"),
+    ],
+)
+def test_created_at_format_equals_the_legacy_format(timestamp: float, legacy: str) -> None:
+    assert contract.iso_utc(timestamp) == legacy
 
 
 def test_created_at_sorts_like_time(repo: Repository, clock: FakeClock) -> None:
@@ -160,68 +217,8 @@ def test_created_at_sorts_like_time(repo: Repository, clock: FakeClock) -> None:
     assert len(set(stamps)) == 4
 
 
-# ── last_error texts: the new builders against the legacy implementation ─────
-def _legacy_batch(az: Any, **columns_: Any) -> int:
-    values = {"created_at": az._iso(az._now()), "alert_count": 1, "raw_groups": "[]", **columns_}
-    names = ", ".join(values)
-    marks = ", ".join("?" for _ in values)
-    with az._db() as conn:
-        cur = conn.execute(f"INSERT INTO batches ({names}) VALUES ({marks})", list(values.values()))
-        return int(cur.lastrowid)
-
-
-def _legacy_last_error(az: Any, batch_id: int) -> str:
-    with az._db() as conn:
-        row = conn.execute(
-            "SELECT status, last_error FROM batches WHERE id=?", (batch_id,)
-        ).fetchone()
-    assert row["status"] == "error"
-    return str(row["last_error"])
-
-
-def test_queue_expiry_text_equals_the_legacy_text(az: Any) -> None:
-    old = az._iso(az._now() - (az.QUEUE_MAX_AGE_HOURS + 1) * 3600)
-    batch_id = _legacy_batch(az, status="pending", created_at=old)
-    assert az._expire_old_pending() == 1
-    assert _legacy_last_error(az, batch_id) == contract.error_queue_expired(az.QUEUE_MAX_AGE_HOURS)
-
-
-def test_permanent_text_equals_the_legacy_text(az: Any) -> None:
-    batch_id = _legacy_batch(az, status="analyzing")
-    az._handle_failure(batch_id, az.GeminiFailure("permanent", "Gemini HTTP 400: bad"))
-    assert _legacy_last_error(az, batch_id) == contract.error_permanent("Gemini HTTP 400: bad")
-
-
-def test_bad_response_text_equals_the_legacy_text(az: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(az, "RETRY_BAD_RESPONSE_MAX", 1)
-    batch_id = _legacy_batch(az, status="analyzing")
-    az._handle_failure(batch_id, az.GeminiFailure("bad_response", "Antwort nicht auswertbar"))
-    assert _legacy_last_error(az, batch_id) == contract.error_bad_response(
-        1, "Antwort nicht auswertbar"
-    )
-
-
-@pytest.mark.parametrize("kind", ["transient", "config"])
-def test_unanalyzable_text_equals_the_legacy_text(az: Any, kind: str) -> None:
-    long_ago = az._iso(az._now() - (az.RETRY_MAX_AGE_HOURS + 1) * 3600)
-    batch_id = _legacy_batch(az, status="analyzing", first_error_at=long_ago)
-    az._handle_failure(batch_id, az.GeminiFailure(kind, "Gemini HTTP 503"))
-    assert _legacy_last_error(az, batch_id) == contract.error_unanalyzable(
-        az.RETRY_MAX_AGE_HOURS, kind, "Gemini HTTP 503"
-    )
-
-
-def test_the_exporter_classifies_legacy_error_batches_like_the_contract(az: Any) -> None:
-    """End to end: legacy writer, exporter reader, Python twin."""
-    old = az._iso(az._now() - (az.QUEUE_MAX_AGE_HOURS + 1) * 3600)
-    expired = _legacy_batch(az, status="pending", created_at=old)
-    az._expire_old_pending()
-    dropped = _legacy_batch(az, status="analyzing")
-    az._handle_failure(dropped, az.GeminiFailure("permanent", "x"))
-    result = collect(az.DB_PATH)
-    assert result["errors"] == {"expired": 1, "dropped": 1, "other": 0}
-    assert contract.classify_error(_legacy_last_error(az, expired)) == "expired"
-    assert contract.classify_error(_legacy_last_error(az, dropped)) == "dropped"
+# The `last_error` texts are pinned word for word in test_exporter_queries.py
+# (`test_the_four_german_prefixes_word_for_word`).
 
 
 def test_exporter_can_read_while_a_writer_holds_the_database_open(database: Database) -> None:

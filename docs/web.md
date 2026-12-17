@@ -25,7 +25,8 @@ contract for the UI (P5, #87) and the reference for operators and reviewers.
   `SameSite=Strict` means a link from another site arrives without the cookie and shows
   the login page first (`next` brings the user back).
 * `session.key` (data directory, mode 0600, created with `O_CREAT|O_EXCL|O_NOFOLLOW`)
-  keys the pre-session login token. It is shared with `analyzer.py`, so a rollback works.
+  keys the pre-session login token. It is the file the former `analyzer.py` used, so an
+  upgrade from it and a rollback keep it.
 
 ## Login rate limit
 
