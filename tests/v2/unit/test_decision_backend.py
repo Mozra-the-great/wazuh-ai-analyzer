@@ -25,6 +25,14 @@ from v2.decision_support import (
     group,
 )
 from v2.pipeline_support import KEY, FakeGemini, FakeResponse
+from v2.quota_support import (
+    HOSTILE_429_CASES,
+    PER_DAY_ID,
+    PER_MINUTE_ID,
+    QUOTA_429_CASES,
+    RETRY_AFTER_CASES,
+    quota_429,
+)
 from wazuh_ai_analyzer.analysis.backend import BackendFailure
 from wazuh_ai_analyzer.analysis.decision import (
     API_URL,
@@ -51,6 +59,30 @@ def failure_of(b: GeminiDecisionBackend, groups: Any = None) -> BackendFailure:
     with pytest.raises(BackendFailure) as info:
         b.analyse(GROUPS if groups is None else groups, context())
     return info.value
+
+
+# ── a 429 is classified by its details before its words (#149) ──
+@pytest.mark.parametrize(("response", "wait"), QUOTA_429_CASES)
+def test_a_429_is_classified_by_its_details_before_its_words(
+    response: FakeResponse, wait: float
+) -> None:
+    f = failure_of(backend(response))
+    assert (f.kind, f.retry_after) == ("quota", wait)
+
+
+@pytest.mark.parametrize(("response", "wait"), HOSTILE_429_CASES)
+def test_malformed_429_details_fall_back_to_the_text(response: FakeResponse, wait: float) -> None:
+    f = failure_of(backend(response))
+    assert (f.kind, f.retry_after) == ("quota", wait)
+
+
+@pytest.mark.parametrize(("header", "wait"), RETRY_AFTER_CASES)
+@pytest.mark.parametrize("quota_id", [PER_MINUTE_ID, PER_DAY_ID])
+def test_an_explicit_retry_after_still_wins_over_the_details(
+    header: str, wait: float, quota_id: str
+) -> None:
+    response = quota_429(delay="35s", quota_ids=(quota_id,), headers={"Retry-After": header})
+    assert failure_of(backend(response)).retry_after == wait
 
 
 # ── the request ──────────────────────────────────────────────────────────────
