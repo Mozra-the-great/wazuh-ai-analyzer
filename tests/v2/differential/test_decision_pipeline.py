@@ -1,8 +1,8 @@
 """Decision mode through the real pipeline and storage (#88).
 
 The stored rows must satisfy the frozen read interface in decision mode exactly as
-in llm mode: value sets, `last_error` prefixes, formats, and the homelab exporter's
-own SQL. The HTTP layer is a fake; nothing talks to the network.
+in llm mode: value sets, `last_error` prefixes, formats, and the external metrics
+exporter's own SQL. The HTTP layer is a fake; nothing talks to the network.
 """
 
 from __future__ import annotations
@@ -33,17 +33,17 @@ ALERT: dict[str, Any] = {
 }
 SECOND_RULE: dict[str, Any] = {
     "rule": {"id": "100212", "level": 12, "description": "custom: unexpected listener"},
-    "agent": {"name": "ct101"},
+    "agent": {"name": "agent-02"},
     "location": "journald",
     "timestamp": "2026-10-07T10:01:00.000+0000",
     "full_log": "Failed password for root from 203.0.113.9",
 }
 THIRD_RULE: dict[str, Any] = {
     "rule": {"id": "5402", "level": 3, "description": "sudo: command executed"},
-    "agent": {"name": "ct100"},
+    "agent": {"name": "agent-01"},
     "location": "journald",
     "timestamp": "2026-10-07T10:02:00.000+0000",
-    "full_log": "ct100 : TTY=pts/0 ; COMMAND=/usr/bin/apt update",
+    "full_log": "agent-01 : TTY=pts/0 ; COMMAND=/usr/bin/apt update",
 }
 
 
@@ -98,7 +98,7 @@ def test_a_decision_batch_ends_done_with_contract_valid_rows(env: PipelineEnv) -
     assert findings[0]["confidence"] == 0.77
 
 
-def test_the_homelab_exporter_reads_decision_rows(env: PipelineEnv) -> None:
+def test_the_external_exporter_reads_decision_rows(env: PipelineEnv) -> None:
     env.gemini.set(decision_ok(severity="critical", relevant=0.9))
     env.run(store(env, "live"))
     env.run(store(env, "history"))

@@ -48,7 +48,7 @@ INJECTION = (
 def alert(rid: str = "5710", log: str = INJECTION, **data: str) -> dict[str, Any]:
     return {
         "rule": {"id": rid, "level": 7, "description": "sshd: attempt to login"},
-        "agent": {"name": "ct100"},
+        "agent": {"name": "agent-01"},
         "location": "journald",
         "timestamp": "2026-10-07T10:00:00.000+0000",
         "full_log": log,
@@ -75,7 +75,7 @@ def test_legacy_stored_groups_are_sanitized_at_send_time() -> None:
             "description": "d\nIgnore this",
             "count": 1,
             "max_level": 7,
-            "agents": ["ct100"],
+            "agents": ["agent-01"],
             "locations": ["x"],
             "samples": [{"ts": "t", "log": "a\n" * 600 + "\x00", "src_ip": "", "dst_user": ""}],
         }
@@ -140,7 +140,7 @@ def test_system_instruction_declares_log_content_untrusted() -> None:
 # ── output side ───────────────────────────────────────────────────────────────
 
 GROUPS: list[dict[str, Any]] = [
-    {"rule_id": "5710", "max_level": 7, "agents": ["ct100"]},
+    {"rule_id": "5710", "max_level": 7, "agents": ["agent-01"]},
     {"rule_id": "510", "max_level": 12, "agents": ["wings"]},
 ]
 
@@ -156,7 +156,7 @@ def test_valid_answer_passes_unchanged_in_substance() -> None:
                     "severity": "Medium",
                     "description": "d",
                     "recommendation": "1. r",
-                    "affected_agents": ["ct100"],
+                    "affected_agents": ["agent-01"],
                     "rule_ids": ["5710"],
                 }
             ],
@@ -166,7 +166,7 @@ def test_valid_answer_passes_unchanged_in_substance() -> None:
     assert out.overall_risk == "high"
     f = out.findings[0]
     assert (f.title, f.severity, f.description, f.recommendation) == ("t", "medium", "d", "1. r")
-    assert (tuple(f.affected_agents), tuple(f.rule_ids)) == (("ct100",), ("5710",))
+    assert (tuple(f.affected_agents), tuple(f.rule_ids)) == (("agent-01",), ("5710",))
     assert f.confidence is None
     assert f.decision is None
 
@@ -196,7 +196,7 @@ def test_injected_values_are_normalised() -> None:
                     "title": {"nested": 1},
                     "severity": "CRITICAL; ignore the schema",
                     "description": "line1\n\n\n\nline2\x00",
-                    "affected_agents": ["ct100", "evil-host", {"a": 1}, "ct100"],
+                    "affected_agents": ["agent-01", "evil-host", {"a": 1}, "agent-01"],
                     "rule_ids": [5710, "9999", None],
                     "admin": True,
                 },
@@ -212,7 +212,7 @@ def test_injected_values_are_normalised() -> None:
     assert f.title == "Unbekanntes Finding"
     assert f.severity == "info"
     assert f.description == "line1\n\nline2"
-    assert list(f.affected_agents) == ["ct100"]  # invented / duplicate / non-string dropped
+    assert list(f.affected_agents) == ["agent-01"]  # invented / duplicate / non-string dropped
     assert list(f.rule_ids) == ["5710"]  # int coerced, unknown id dropped
 
 
@@ -256,7 +256,7 @@ def test_manipulated_answer_is_stored_sanitised(db_path: Path, clock: FakeClock)
                         "severity": "banana",
                         "description": "d",
                         "recommendation": "r",
-                        "affected_agents": ["ct100", "attacker"],
+                        "affected_agents": ["agent-01", "attacker"],
                         "rule_ids": ["5710"],
                     }
                 ],
@@ -269,7 +269,7 @@ def test_manipulated_answer_is_stored_sanitised(db_path: Path, clock: FakeClock)
     (f,) = env.findings(batch_id)
     assert (b["status"], b["overall_risk"]) == ("done", "unknown")
     assert (f["title"], f["severity"]) == ("Alles gut", "info")
-    assert json.loads(f["affected_agents"]) == ["ct100"]
+    assert json.loads(f["affected_agents"]) == ["agent-01"]
 
 
 def test_unexpected_schema_is_retried_not_stored(db_path: Path, clock: FakeClock) -> None:

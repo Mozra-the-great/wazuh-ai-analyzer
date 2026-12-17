@@ -354,7 +354,7 @@ def _read_proxy_addresses(reader: _Reader) -> tuple[IPNetwork, ...]:
         except ValueError:
             reader.problems.append(
                 f"{ENV_TRUSTED_PROXY_ADDRESSES}: expected a comma-separated list of IP addresses"
-                " or networks, not 0.0.0.0/0 (10.0.0.5, 192.168.0.0/24, ::1)"
+                " or networks, not 0.0.0.0/0 (192.0.2.5, 198.51.100.0/24, ::1)"
             )
             return ()
     return tuple(networks)

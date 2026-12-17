@@ -67,7 +67,7 @@ def seed(az: ModuleType) -> list[int]:
                     severity,
                     f"d{n}",
                     f"r{n}",
-                    json.dumps([f"agent-{n}", "ct100"]) if n % 2 else None,
+                    json.dumps([f"agent-{n}", "agent-01"]) if n % 2 else None,
                     json.dumps([str(5700 + n)]),
                 ),
             )

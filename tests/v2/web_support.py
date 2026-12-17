@@ -92,7 +92,7 @@ class WebEnv:
         title: str = "SSH brute force",
         description: str = "d",
         recommendation: str = "r",
-        agents: tuple[str, ...] = ("ct100",),
+        agents: tuple[str, ...] = ("agent-01",),
         rules: tuple[str, ...] = ("5710",),
         confidence: float | None = None,
         summary: str = "summary",

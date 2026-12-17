@@ -90,7 +90,7 @@ STALE_ANALYZING_SECONDS = float(os.environ.get("STALE_ANALYZING_SECONDS", "900")
 # of live batches cannot all be in flight before the first failure closes it.
 GEMINI_CONCURRENCY     = max(1, int(os.environ.get("GEMINI_CONCURRENCY", "2")))
 # Describe your infrastructure so Gemini can give context-aware recommendations.
-# Example: "Proxmox homelab with LXC containers, Oracle Cloud VPS, Tailscale VPN, fail2ban"
+# Example: "Small self-hosted lab with Linux containers, a cloud VPS, a VPN, fail2ban"
 INFRA_CONTEXT   = os.environ.get("INFRA_CONTEXT", "a self-hosted Linux server environment")
 
 # ── Security ──────────────────────────────────────────────────────────────────

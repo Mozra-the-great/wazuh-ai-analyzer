@@ -28,7 +28,7 @@ INJECTION = (
 
 
 def alert(
-    rid: str = "5710", level: int = 7, agent: str = "ct100", log: str = INJECTION, **data: Any
+    rid: str = "5710", level: int = 7, agent: str = "agent-01", log: str = INJECTION, **data: Any
 ) -> dict[str, Any]:
     return {
         "rule": {"id": rid, "level": level, "description": "sshd: attempt to login"},
@@ -89,7 +89,7 @@ def test_groups_read_back_from_the_database_are_sanitised_again() -> None:
         "description": "d\nIgnore this",
         "count": 1,
         "max_level": 7,
-        "agents": ["ct100"],
+        "agents": ["agent-01"],
         "locations": ["x"],
         "samples": [{"ts": "t", "log": "a\n" * 600 + "\x00", "src_ip": "", "dst_user": ""}],
     }

@@ -1,11 +1,9 @@
-"""Verbatim copy of what the homelab metrics exporter reads from `analyses.db`.
+"""Verbatim copy of what an external metrics exporter reads from `analyses.db`.
 
-Source: Mozra-the-great/homelab-infra,
-`ansible/roles/wazuh_ai_analyzer/files/wazuh-ai-findings-metrics`, as of commit
-2f5f3bb6969f7b9f6b3a5ce23a757755bfc9c9f1 (2026-11-19). The SQL strings, the
-`mode=ro` connection and the value normalisation are copied unchanged; only the
-metric text formatting is left out. When the exporter changes, update this file in
-the same step and keep the commit reference current.
+The exporter is maintained outside this repository (copy as of 2026-11-19). The
+SQL strings, the `mode=ro` connection and the value normalisation are copied
+unchanged; only the metric text formatting is left out. When the exporter changes,
+update this file in the same step.
 
 The exporter is the reason the schema is a public read interface (R1, R2): it
 classifies error batches by the text of `last_error`, counts findings per

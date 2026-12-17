@@ -152,7 +152,7 @@ BATCH_TIMEOUT=${TIMEOUT_INPUT:-300}
 
 echo ""
 echo -e "  ${YELLOW}Infrastruktur-Beschreibung für Gemini (gibt KI Kontext für bessere Empfehlungen):${NC}"
-echo -e "  ${CYAN}Beispiel: \"Proxmox homelab mit LXC-Containern, Oracle Cloud VPS, Tailscale VPN, fail2ban\"${NC}"
+echo -e "  ${CYAN}Beispiel: \"Small self-hosted lab with Linux containers, a cloud VPS, a VPN, fail2ban\"${NC}"
 echo -ne "  ${BOLD}Deine Infrastruktur (Enter = Standardtext):${NC} "
 read -r INFRA_INPUT </dev/tty
 INFRA_CONTEXT="${INFRA_INPUT:-a self-hosted Linux server environment}"
@@ -194,7 +194,7 @@ echo "────────────────────────�
 echo -e "  ${BOLD}Bind-Adresse${NC}"
 echo -e "  ${CYAN}127.0.0.1${NC} = nur localhost (SSH-Tunnel oder Reverse Proxy)"
 echo -e "  ${CYAN}0.0.0.0${NC}   = alle Interfaces (nur hinter HTTPS-Proxy)"
-echo -e "  ${CYAN}Eigene IP${NC} = z.B. 192.168.0.24 (empfohlen im LAN)"
+echo -e "  ${CYAN}Eigene IP${NC} = z.B. 192.0.2.24 (empfohlen im LAN)"
 echo ""
 echo -ne "  ${BOLD}[1=127.0.0.1 / 2=0.0.0.0 / IP eingeben]:${NC} "
 read -r BIND_CHOICE </dev/tty

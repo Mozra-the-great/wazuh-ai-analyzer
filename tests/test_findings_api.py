@@ -16,7 +16,7 @@ def add_finding(az, source="live", **kw):
             "INSERT INTO findings (batch_id, title, severity, description, recommendation, "
             "affected_agents, rule_ids) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (batch_id, kw.get("title", "SSH brute force"), kw.get("severity", "high"), "d", "r",
-             json.dumps(["ct100"]), json.dumps(["5710"])))
+             json.dumps(["agent-01"]), json.dumps(["5710"])))
         return cur.lastrowid
 
 
@@ -29,7 +29,7 @@ def test_findings_list_returns_200_with_rows(az, client):
     finding = data["findings"][0]
     assert finding["title"] == "SSH brute force"
     assert finding["source"] == "live"
-    assert finding["affected_agents"] == ["ct100"]
+    assert finding["affected_agents"] == ["agent-01"]
 
 
 def test_single_finding_returns_200(az, client):

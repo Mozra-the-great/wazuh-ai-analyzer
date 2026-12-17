@@ -7,11 +7,11 @@ import requests
 pytest.importorskip("flask")
 
 ALERT = {"rule": {"id": "5710", "level": 7, "description": "sshd: attempt to login"},
-         "agent": {"name": "ct100"}, "location": "journald", "timestamp": "2026-10-07T10:00:00.000+0000",
+         "agent": {"name": "agent-01"}, "location": "journald", "timestamp": "2026-10-07T10:00:00.000+0000",
          "full_log": "Failed password for invalid user admin"}
 GOOD_ANSWER = {"summary": "alles ruhig", "overall_risk": "low", "findings": [
     {"title": "SSH-Login-Versuche", "severity": "low", "description": "d",
-     "recommendation": "r", "affected_agents": ["ct100"], "rule_ids": ["5710"]}]}
+     "recommendation": "r", "affected_agents": ["agent-01"], "rule_ids": ["5710"]}]}
 
 
 class FakeResponse:
@@ -488,7 +488,7 @@ def test_hostile_retry_after_cannot_close_the_gate_forever(az, gemini, header):
 
 def test_unexpected_answer_shape_is_stored_not_retried(az, gemini):
     fake = gemini(gemini_ok({"summary": "s", "overall_risk": ["x"], "findings": [
-        "nonsense", {"title": "ok", "severity": ["high"], "affected_agents": "ct100", "rule_ids": None}]}))
+        "nonsense", {"title": "ok", "severity": ["high"], "affected_agents": "agent-01", "rule_ids": None}]}))
     batch_id = new_batch(az)
     run_batch(az, batch_id)
     r = row(az, batch_id)

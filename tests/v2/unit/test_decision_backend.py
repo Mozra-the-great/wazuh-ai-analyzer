@@ -120,12 +120,12 @@ def test_the_input_is_the_sanitised_group() -> None:
 
 
 def test_the_operator_context_goes_into_the_marked_instructions_only() -> None:
-    b = backend(decision_ok(), infra_context="Proxmox lab with CT100")
+    b = backend(decision_ok(), infra_context="Example lab with agent-01")
     b.analyse(GROUPS, context())
     questions = calls(b)[0].json["questions"]
-    marked = {k for k, v in questions.items() if "Proxmox lab with CT100" in v["instructions"]}
+    marked = {k for k, v in questions.items() if "Example lab with agent-01" in v["instructions"]}
     assert marked == {"relevant", "severity", "known_benign"}
-    assert "Proxmox" not in calls(b)[0].json["input"]
+    assert "Example lab" not in calls(b)[0].json["input"]
 
 
 def test_no_operator_context_adds_nothing() -> None:
@@ -394,7 +394,7 @@ def test_a_safety_block_becomes_a_placeholder_finding(code: str) -> None:
     assert result.safety_blocked == 1
     assert result.overall_risk == "high"
     assert "blockiert" in result.summary
-    assert finding.affected_agents == ("ct100",)
+    assert finding.affected_agents == ("agent-01",)
     assert finding.rule_ids == ("5710",)
 
 
@@ -535,13 +535,13 @@ def test_a_low_level_group_that_ends_low_is_not_flagged() -> None:
 # ── texts and ordering ───────────────────────────────────────────────────────
 def test_title_description_and_recommendation_are_built_from_facts() -> None:
     result = backend(decision_ok(needs_action_now=0.8, known_benign=0.1)).analyse(
-        [group(count=14, agents=("ct100", "ct101"))], context()
+        [group(count=14, agents=("agent-01", "agent-02"))], context()
     )
     (finding,) = result.findings
     assert finding.title == f"sshd: attempt to login using a non-existent user (14{COUNT_MARK})"
     for fact in (
         "Wazuh-Regel 5710 (Level 5)",
-        "14 Alerts auf 2 Agents: ct100, ct101",
+        "14 Alerts auf 2 Agents: agent-01, agent-02",
         "Beispiel-Zeitraum: 2026-11-26T10:00:00",
         "203.0.113.7",
         "admin",

@@ -7,7 +7,7 @@ transaction:
 * `done`    the result and its findings are stored;
 * `pending` queued for a later attempt (`next_attempt`), with the retry bookkeeping;
 * `error`   a final failure, counted and logged, with a `last_error` built by
-            `storage.contract` (the homelab exporter classifies these texts).
+            `storage.contract` (an external metrics exporter classifies these texts).
 
 If the process dies in between, the row stays `analyzing`; the startup requeue
 (`requeue_stale(0)`) and the runtime sweep put it back into the queue. Nothing is

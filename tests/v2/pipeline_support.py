@@ -32,7 +32,7 @@ KEY = "dummy-pipeline-secret-0005"
 
 ALERT: dict[str, Any] = {
     "rule": {"id": "5710", "level": 7, "description": "sshd: attempt to login"},
-    "agent": {"name": "ct100"},
+    "agent": {"name": "agent-01"},
     "location": "journald",
     "timestamp": "2026-10-07T10:00:00.000+0000",
     "full_log": "Failed password for invalid user admin",
@@ -46,7 +46,7 @@ GOOD_ANSWER: dict[str, Any] = {
             "severity": "low",
             "description": "d",
             "recommendation": "r",
-            "affected_agents": ["ct100"],
+            "affected_agents": ["agent-01"],
             "rule_ids": ["5710"],
         }
     ],

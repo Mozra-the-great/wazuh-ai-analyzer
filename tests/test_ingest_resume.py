@@ -20,7 +20,7 @@ posix_only = pytest.mark.skipif(sys.platform == "win32",
 def alert(n, level=7):
     return {"timestamp": "2026-10-07T10:00:00.000+0000", "id": f"evt-{n}",
             "rule": {"id": "5710", "level": level, "description": "sshd"},
-            "agent": {"name": "ct100"}, "location": "journald", "full_log": f"evt-{n}"}
+            "agent": {"name": "agent-01"}, "location": "journald", "full_log": f"evt-{n}"}
 
 
 def lines(*numbers, level=7):

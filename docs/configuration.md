@@ -169,9 +169,9 @@ environment cannot change:
 
 ## Database
 
-The database schema is a public read interface for external tools (the homelab metrics
-exporter). Changes are additive only; see `wazuh_ai_analyzer/storage/contract.py` and
-`tests/v2/contract/`. `python -m wazuh_ai_analyzer migrate` creates or migrates the
+The database schema is a public read interface for external tools (for example a metrics
+exporter that reads `analyses.db` directly). Changes are additive only; see
+`wazuh_ai_analyzer/storage/contract.py` and `tests/v2/contract/`. `python -m wazuh_ai_analyzer migrate` creates or migrates the
 database in place. The previous release keeps working on a migrated database, which is
 the rollback path (`tests/v2/rollback/`).
 
