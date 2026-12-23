@@ -46,7 +46,8 @@ Usage: install.sh [--gemini-key-file FILE] [--unprivileged-lxc] [--no-ossec-mask
                           is used (legacy installs); otherwise the installer stops. It also
                           stops when the settings file still sets GEMINI_API_KEY or
                           GEMINI_API_KEY_FILE, because that value would win over the file.
-  --unprivileged-lxc      install the drop-in for unprivileged containers
+  --unprivileged-lxc      install the drop-in for an unprivileged container without
+                          nesting, which refuses the full unit (INSTALL.md)
   --no-ossec-mask         install the drop-in that does not hide /var/ossec from the
                           service (only when the container refuses the tmpfs; INSTALL.md)
   --alerts-access MODE    how the service user may read the Wazuh alerts: acl (setfacl on
