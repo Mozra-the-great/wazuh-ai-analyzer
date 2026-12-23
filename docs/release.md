@@ -102,8 +102,7 @@ left open and why:
 | `RootDirectory=`/`RootImage=` | 0.1 | the venv lives in the host's `/opt` |
 | `DeviceAllow=` | 0.1 | systemd's own default entry |
 
-The Debian 12 host (systemd 252) is scored with its own list of checks; measure it once on the
-target host in the rollout (P8) and note the value in the rollout record.
+Debian 12 (systemd 252) scores the full unit 1.2 as well.
 
 ### Presentation of the credential
 
@@ -118,10 +117,17 @@ path is exercised against the real systemd on every build.
 
 ### Unprivileged containers
 
-`deploy/unprivileged-lxc.conf` switches off the options that need privileges on the host
-(`PrivateDevices`, `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`,
-`ProtectControlGroups`, `ProtectClock`, `ProtectProc`, `ProcSubset`). The seccomp-based and
-capability-based options need none and stay on. This list comes from what systemd documents for these
-options; it has not been run in an unprivileged container yet (CI has none), so the rollout checks it on
-a test container and corrects the drop-in if systemd names another option. A privileged
-container starts with the full unit unless the rollout shows otherwise.
+`deploy/unprivileged-lxc.conf` switches off `ProtectKernelTunables`, `ProtectControlGroups`, `ProtectProc`
+and `ProcSubset`. CI has no such container, so this was measured by hand for 2.3.0 in an unprivileged
+Debian 12 container (systemd 252): each option on its own under `systemd-run`, then the whole unit.
+
+| | nesting off | nesting on |
+| --- | --- | --- |
+| the four options above | refused, 226/NAMESPACE (`/run/systemd/unit-root/proc: Permission denied`) | work |
+| `PrivateDevices`, `ProtectKernelLogs`, `ProtectKernelModules`, `ProtectClock`, `ProtectHostname`, `TemporaryFileSystem=/var/ossec:ro` | work | work |
+| full unit | does not start | starts, exposure 1.2 |
+| unit with the drop-in | starts, exposure 1.8 | starts, exposure 1.8 |
+
+Up to 2.2.0 the drop-in also switched off `PrivateDevices`, `ProtectKernelLogs`, `ProtectKernelModules` and
+`ProtectClock` (exposure 2.6), which was not needed. Repeat the measurement when the unit gets a new
+mount-related option.

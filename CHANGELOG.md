@@ -22,6 +22,11 @@ collects what is merged but not released yet, so the next release notes can be w
 
 ### Changed
 
+- `deploy/unprivileged-lxc.conf` switches off only the four options that an unprivileged
+  container without nesting refuses; `PrivateDevices`, `ProtectKernelLogs`,
+  `ProtectKernelModules` and `ProtectClock` stay on (exposure 1.8 instead of 2.6). A container
+  with nesting runs the full unit. An upgrade keeps an installed drop-in: pass
+  `--unprivileged-lxc` again to get the new one (#90).
 - `DECISION_THRESHOLDS` defaults to `critical=0.3,high=0.5,medium=0.7,low=0.8,info=never`
   (medium and low were 0.6 and 0.7), from the evaluation report in
   `docs/evaluation/2026-12-02.md` (#140). An explicit setting is unaffected.
