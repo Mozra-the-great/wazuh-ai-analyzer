@@ -50,12 +50,7 @@
 <SkipLink target="main" label={T.skipLink} />
 
 <Navbar>
-  {#snippet brand()}
-    <span class="brand">
-      <span class="brand-name">{T.appName}</span>
-      <span class="brand-sub muted">{T.appSub}</span>
-    </span>
-  {/snippet}
+  {#snippet brand()}{T.appName}{/snippet}
   {#snippet actions()}
     <ThemeToggle themes={[...THEMES]} persist={THEME_KEY} label="Dunkelmodus" />
     <Button variant="secondary" size="sm" onclick={() => void dash.logout()}>{T.actions.logout}</Button>
@@ -150,17 +145,6 @@
 <LiveAnnouncer />
 
 <style>
-  .brand {
-    display: grid;
-    line-height: 1.2;
-  }
-  .brand-name {
-    font-family: var(--k-font-display);
-    font-weight: var(--k-weight-display);
-  }
-  .brand-sub {
-    font-size: var(--k-text-xs);
-  }
   .page {
     display: grid;
     gap: var(--k-space-5);
@@ -206,10 +190,5 @@
   .hint {
     color: var(--k-fg-muted);
     font-size: var(--k-text-xs);
-  }
-  @media (max-width: 640px) {
-    .brand-sub {
-      display: none;
-    }
   }
 </style>

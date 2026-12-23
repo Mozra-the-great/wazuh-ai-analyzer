@@ -72,13 +72,13 @@ def seed(repo: Repository) -> None:
         severity = levels[number % 5]
         source = "history" if number % 4 == 0 else "live"
         mode = "decision" if number % 7 == 0 else "llm"
-        title = f"SSH brute force against ct{100 + number % 9} (#{number})"
+        title = f"SSH brute force against web-{1 + number % 9:02d} (#{number})"
         description = (
             f"Repeated failed logins for user root from 203.0.113.{number % 250}. "
             "Several attempts per minute over a long period."
         )
         recommendation = "Block the source address, disable password logins and review auth.log."
-        agents: tuple[str, ...] = (f"ct{100 + number % 9}", "pve1")
+        agents: tuple[str, ...] = (f"web-{1 + number % 9:02d}", "db-01")
         rules: tuple[str, ...] = ("5710", "5712")
         if number == 3:
             title, description, recommendation = HOSTILE, HOSTILE + "\nsecond line", HOSTILE
@@ -122,7 +122,7 @@ def seed(repo: Repository) -> None:
                 severity="critical",
                 description="A PHP file with eval() appeared in /var/www.",
                 recommendation="Isolate the host and restore from backup.",
-                affected_agents=("web01",),
+                affected_agents=("web-01",),
                 rule_ids=("550",),
                 confidence=None,
             )

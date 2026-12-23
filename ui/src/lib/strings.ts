@@ -13,7 +13,6 @@ export const SOURCE_LABEL: Record<Source, string> = { live: 'Live', history: 'Hi
 
 export const T = {
   appName: 'Wazuh AI Analyzer',
-  appSub: 'powered by Aeterna · Gemini AI',
   skipLink: 'Zum Inhalt springen',
   aiGenerated: 'KI-generiert, nicht verifiziert',
   aiNote: 'Dieser Text stammt von einem KI-Modell und wurde nicht verifiziert.',
