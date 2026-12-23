@@ -73,10 +73,7 @@
 
 <main class="login">
   <Card look="raised" as="section" aria-labelledby="login-title">
-    <header class="brand">
-      <h1 id="login-title">{T.appName}</h1>
-      <p class="muted">{T.appSub}</p>
-    </header>
+    <h1 id="login-title">{T.appName}</h1>
     <form onsubmit={submit} class="form" aria-label={T.login.title}>
       <Input
         id="username"
@@ -117,18 +114,11 @@
   .login > :global(*) {
     width: min(26rem, 100%);
   }
-  .brand {
-    text-align: center;
-  }
-  .brand h1 {
+  h1 {
     font-family: var(--k-font-display);
     font-size: var(--k-text-lg);
     font-weight: var(--k-weight-display);
-  }
-  .brand p {
-    font-size: var(--k-text-xs);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
+    text-align: center;
   }
   .form {
     display: grid;

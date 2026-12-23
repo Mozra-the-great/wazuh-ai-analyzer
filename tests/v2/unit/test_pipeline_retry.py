@@ -657,7 +657,7 @@ def test_suspicious_downgrades_are_counted(env: PipelineEnv) -> None:
         )
     )
     batch_id = env.new_batch(
-        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "wings"}}]
+        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "agent-02"}}]
     )
     env.run(batch_id)
     assert env.stats()["suspicious_downgrades"] == 1

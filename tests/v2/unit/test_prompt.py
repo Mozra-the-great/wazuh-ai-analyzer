@@ -141,7 +141,7 @@ def test_system_instruction_declares_log_content_untrusted() -> None:
 
 GROUPS: list[dict[str, Any]] = [
     {"rule_id": "5710", "max_level": 7, "agents": ["agent-01"]},
-    {"rule_id": "510", "max_level": 12, "agents": ["wings"]},
+    {"rule_id": "510", "max_level": 12, "agents": ["agent-02"]},
 ]
 
 
@@ -361,7 +361,7 @@ def test_the_pipeline_counts_omitted_rules(db_path: Path, clock: FakeClock) -> N
     env = make_env(db_path, clock)
     env.install(gemini_ok({"overall_risk": "low", "findings": []}))
     batch_id = env.new_batch(
-        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "wings"}}]
+        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "agent-02"}}]
     )
     env.run(batch_id)
     assert env.stats()["uncovered_high_level"] == 1
@@ -375,7 +375,7 @@ def test_the_omission_note_is_added_after_the_calibration_and_never_cut(
     env = make_env(db_path, clock)
     env.install(gemini_ok({"summary": "s" * 1990, "overall_risk": "low", "findings": []}))
     batch_id = env.new_batch(
-        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "wings"}}]
+        alerts=[{"rule": {"id": "510", "level": 12}, "agent": {"name": "agent-02"}}]
     )
     original = env.pipeline._calibrate
 

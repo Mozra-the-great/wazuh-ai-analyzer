@@ -15,7 +15,6 @@ body {
 .logo { text-align: center; margin-bottom: 28px; }
 .logo-icon { font-size: 36px; display: block; margin-bottom: 10px; }
 .logo-title { font-size: 16px; font-weight: 600; letter-spacing: .3px; }
-.logo-sub { font-size: 11px; color: rgba(255,255,255,.3); letter-spacing: 1px; text-transform: uppercase; margin-top: 3px; }
 hr { border: none; border-top: 1px solid rgba(255,255,255,.07); margin: 0 0 24px; }
 .field { margin-bottom: 14px; }
 label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: rgba(255,255,255,.35); font-weight: 600; margin-bottom: 7px; }
