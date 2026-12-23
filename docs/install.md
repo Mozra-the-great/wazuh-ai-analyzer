@@ -176,7 +176,7 @@ limited per unit (`MemoryMax=256M`): plan for the sum of both.
    ```
 
    The seed is copied only when `data-shadow/watermark.json` does not exist, with mode 0600 for the
-   service user. Add `--unprivileged-lxc` in an unprivileged container, as for production.
+   service user. Add `--unprivileged-lxc` in an unprivileged container without nesting, as for production.
 3. Set `DASHBOARD_PASSWORD_HASH` in `/etc/wazuh-ai-analyzer-shadow.env` (see above) and check the
    settings as the shadow user, with the working directory, credential and environment of its unit. The
    package lives in the release directory, so `WorkingDirectory=` is needed; the shadow user (not the
@@ -253,18 +253,27 @@ schema.
 
 ## Unprivileged container (LXC)
 
-An unprivileged container cannot set up some of the unit's kernel-facing options
-(`PrivateDevices`, `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectControlGroups`, `ProtectClock`,
-`ProtectKernelModules`, `ProtectProc`/`ProcSubset`). systemd then fails the service at start with
-`status=218/CAPABILITIES` or `status=226/NAMESPACE`. Install with `--unprivileged-lxc`, or copy
+Whether an unprivileged container accepts the full unit depends on nesting (Proxmox VE: `features: nesting=1`):
+
+| Container | Full unit | With `--unprivileged-lxc` |
+| --- | --- | --- |
+| nesting on | starts, exposure 1.2 | starts, exposure 1.8 |
+| nesting off | fails with `status=226/NAMESPACE` | starts, exposure 1.8 |
+
+(Debian 12, systemd 252.) Without nesting the container forbids the mounts behind `ProtectKernelTunables`,
+`ProtectControlGroups`, `ProtectProc` and `ProcSubset`. Install with `--unprivileged-lxc`, or copy
 `deploy/unprivileged-lxc.conf` to `/etc/systemd/system/wazuh-ai-analyzer.service.d/` yourself, which
-switches exactly these options off. Everything seccomp- or capability-based stays on, and so does the
-hiding of `/var/ossec` (`TemporaryFileSystem=`), because a tmpfs can be mounted in a user namespace. If
-`journalctl -u wazuh-ai-analyzer` shows that the service cannot set up that mount (status 226/NAMESPACE),
+switches exactly these four options off. Everything else stays on, also the hiding of `/var/ossec`
+(`TemporaryFileSystem=`). With nesting, leave the flag out and keep the full unit. The drop-in stays in
+place on later upgrades: to go back to the full unit, delete it and run
+`systemctl daemon-reload && systemctl restart wazuh-ai-analyzer`. To get a changed drop-in with an
+upgrade, pass `--unprivileged-lxc` again.
+
+If `journalctl -u wazuh-ai-analyzer` shows that another container cannot mount the tmpfs over `/var/ossec`,
 install the second drop-in `deploy/no-ossec-mask.conf` (`--no-ossec-mask`): it goes back to a read-only
-file system with the alert directory named explicitly. Report the container either way. If the service
-still fails, `systemctl status wazuh-ai-analyzer` names the option; switch that one off in the same
-drop-in and report it. A privileged container or a VM does not need the drop-in.
+file system with the alert directory named explicitly. If the service still fails with status 226, find
+the refused option by switching the mount-related options of the unit off one at a time in the same
+drop-in, and report the container. A privileged container or a VM does not need the drop-in.
 
 ## Check the sandbox
 
