@@ -6,4 +6,9 @@ collects what is merged but not released yet, so the next release notes can be w
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- The dashboard is built with kern 0.19.0 (was 0.14.0). No visible change; the hash of the
+  theme script in the Content-Security-Policy stays the same. The dashboard page loads about
+  8.5 kB more (gzip), because kern's `ThemeToggle` now carries its optional season button,
+  which the dashboard does not use.
