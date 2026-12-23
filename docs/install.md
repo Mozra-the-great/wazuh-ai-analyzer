@@ -176,7 +176,7 @@ limited per unit (`MemoryMax=256M`): plan for the sum of both.
    ```
 
    The seed is copied only when `data-shadow/watermark.json` does not exist, with mode 0600 for the
-   service user. Add `--unprivileged-lxc` in an unprivileged container, as for production.
+   service user. Add `--unprivileged-lxc` in an unprivileged container without nesting, as for production.
 3. Set `DASHBOARD_PASSWORD_HASH` in `/etc/wazuh-ai-analyzer-shadow.env` (see above) and check the
    settings as the shadow user, with the working directory, credential and environment of its unit. The
    package lives in the release directory, so `WorkingDirectory=` is needed; the shadow user (not the
