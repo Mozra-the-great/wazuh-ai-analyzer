@@ -133,12 +133,40 @@ Limit of the package rule: the check cannot tell which package owns a file. A tr
 during an unrelated upgrade on the same agent is capped at `medium` and the
 recommendation tells the reader to verify it with `dpkg -V` first.
 
+## Rules a finding leaves out (#175)
+
+In LLM mode the model writes `rule_ids` and `affected_agents`, so its text can be about an alert
+whose rule it does not name. For the vulnerability, package-state, block-record and failed-login
+checks a rule counts as **left out** when it has alerts of the same agents and no other finding
+of the result reports it. A finding reports a rule when it names the rule and the agent and is
+rated at least as severe as the alert (Wazuh level, or CVE severity). One finding per rule, the
+usual answer of a model, is therefore calibrated like before.
+
+* A left-out rule of level 12 or higher keeps the rating. Alerts that only hold file changes,
+  package states or CVEs do not count here. For failed logins neither do other failed logins and
+  block records, for block records neither do other block records. Give your own rules for serious
+  events level 12 or higher: below that, an alert under a left-out rule does not keep a rating.
+* For failed logins and block records a suspicious file change (one with an
+  indicator, or in a system directory without package activity) or a cut-off list of file changes
+  under a left-out rule keeps the rating as well. For vulnerabilities and package states it does
+  not: a package update brings both, and every such finding would stay `critical`.
+* CVEs under a left-out rule raise the cap of a vulnerability finding to their severity. They
+  never lift it further, and "solved" and "feed lag" do not apply then. They only raise a cap that
+  the finding's own alerts give: without one, the rating stays.
+* A named agent without any alert under the named rules: failed logins and block records keep the
+  rating; for vulnerabilities the CVEs of that agent under the other rules count, and the rating
+  stays if it has none.
+
+In decision mode a finding is exactly one alert group, so nothing can be left out.
+
 ## Vulnerabilities (#119)
 
 Applies to a finding whose rules are all vulnerability rules.
 
 * The finding is capped at the most severe CVE it covers (`sev` of the facts, else the
   rule: 23504 medium, 23505 high, 23506 critical). Only a critical CVE yields `critical`.
+* An alert without CVE data next to others that have it counts with the severity of its rule as
+  soon as anything else sets a cap.
 * All CVEs `Solved`: `info`.
 * A CVE with the condition `Package default status` (no fixed version recorded) gets
   a note and the first recommendation "compare the installed version with the

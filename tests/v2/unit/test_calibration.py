@@ -1694,3 +1694,256 @@ def test_the_description_counts_the_agents_that_are_not_named() -> None:
         text(FLEET[:6])
     )
     assert "auf 2 Agents: host-00, host-01." in text(FLEET[:2])
+
+
+# ── #175: a language model leaves out a rule ─────────────────────────────────
+VULN_LEVELS = {"23504": "Medium", "23505": "High", "23506": "Critical"}
+
+
+def cve(rule: str, agent: str = AGENT, **fields: Any) -> dict[str, Any]:
+    severity = VULN_LEVELS[rule]
+    fields.setdefault("condition", "Package < 2")
+    return vuln_alert(f"CVE-2025-{rule}", severity, rule=rule, agent=agent, **fields)
+
+
+def failed_login(agent: str = AGENT) -> dict[str, Any]:
+    return alert_of("5710", "sshd: Attempt to login using a non-existent user", agent=agent)
+
+
+def block(agent: str = AGENT) -> dict[str, Any]:
+    return alert_of("100210", "blocked 203.0.113.9 for 4h", agent=agent)
+
+
+def attack(agent: str = AGENT, level: int = 12) -> dict[str, Any]:
+    return alert_of("100220", "Shell started by the web server", agent=agent, level=level)
+
+
+def ratings(alerts: Sequence[dict[str, Any]], *findings: NewFinding) -> dict[str, str]:
+    """The severity per finding, by its rules."""
+    out = run(list(alerts), *findings)
+    return {"+".join(f.rule_ids): f.severity for f in out.findings}
+
+
+@pytest.mark.parametrize("agents", [1, AGENTS_MAX, AGENTS_MAX + 5, FACTS_MAX])
+def test_one_finding_per_vulnerability_rule_is_rated_as_before(agents: int) -> None:
+    names = [f"host-{n:03d}" for n in range(agents)]
+    alerts = [cve(rule, name) for rule in VULN_LEVELS for name in names]
+    named = names[:AGENTS_MAX]
+    out = ratings(alerts, *[finding("critical", [r], agents=named) for r in VULN_LEVELS])
+    assert out == {"23504": "medium", "23505": "high", "23506": "critical"}
+    per_agent = [finding("critical", [r], agents=[a]) for r in VULN_LEVELS for a in named]
+    assert ratings(alerts, *per_agent) == out
+    # findings without agents are about all of them
+    assert ratings(alerts, *[finding("critical", [r], agents=()) for r in VULN_LEVELS]) == out
+
+
+@pytest.mark.parametrize("agents", [1, AGENTS_MAX + 5])
+def test_a_vulnerability_rule_that_is_left_out_sets_the_cap(agents: int) -> None:
+    names = [f"host-{n:03d}" for n in range(agents)]
+    named = names[:AGENTS_MAX]
+    medium = finding("critical", ["23504"], agents=named)
+    high = finding("critical", ["23505"], agents=named)
+    alerts = [cve(rule, name) for rule in ("23504", "23505") for name in names]
+    assert ratings(alerts, medium, high) == {"23504": "medium", "23505": "high"}
+    # still no critical without a critical CVE
+    assert ratings(alerts, medium) == {"23504": "high"}
+    alerts += [cve("23506", name) for name in names]
+    assert ratings(alerts, medium, high) == {"23504": "critical", "23505": "critical"}
+
+
+def test_only_a_finding_that_reports_the_left_out_rule_counts() -> None:
+    alerts = [cve("23504"), cve("23506")]
+    medium = finding("critical", ["23504"])
+    assert ratings(alerts, medium, finding("critical", ["23506"]))["23504"] == "medium"
+    # rated below the alert, or for another agent
+    assert ratings(alerts, medium, finding("high", ["23506"]))["23504"] == "critical"
+    alerts.append(cve("23506", OTHER))
+    other = finding("critical", ["23506"], agents=(OTHER,))
+    assert ratings(alerts, medium, other)["23504"] == "critical"
+
+
+def test_left_out_vulnerabilities_of_another_agent_or_solved_ones_do_not_count() -> None:
+    medium = finding("critical", ["23504"])
+    assert ratings([cve("23504"), cve("23506", OTHER)], medium) == {"23504": "medium"}
+    assert ratings([cve("23504"), cve("23506", status="Solved")], medium) == {"23504": "medium"}
+    # an alert without details stands for its rule
+    unknown = cve("23506")
+    unknown["data"] = {}
+    assert ratings([cve("23504"), unknown], medium) == {"23504": "critical"}
+
+
+def test_a_left_out_vulnerability_blocks_info_and_feed_lag() -> None:
+    solved = finding("critical", ["23504"])
+    alerts = [cve("23504", status="Solved")]
+    assert ratings(alerts, solved) == {"23504": "info"}
+    assert ratings([*alerts, cve("23505")], solved) == {"23504": "high"}
+    lag = finding("critical", ["23505"])
+    alerts = [
+        cve(
+            "23505",
+            version="2.36-9+deb12u7",
+            package="libc-bin",
+            condition="Package default status",
+        ),
+        dpkg_alert("installed"),
+    ]
+    assert ratings(alerts, lag) == {"23505": "medium"}
+    assert ratings([*alerts, cve("23506")], lag) == {"23505": "critical"}
+
+
+def test_vulnerabilities_of_an_agent_without_an_alert_under_the_named_rule() -> None:
+    both = finding("critical", ["23504"], agents=(AGENT, OTHER))
+    alerts = [cve("23504"), cve("23505", OTHER)]
+    assert ratings(alerts, both) == {"23504": "high"}
+    # also when another finding reports it: this one is about host-b as well
+    assert ratings(alerts, both, finding("critical", ["23505"], agents=(OTHER,)))["23504"] == "high"
+    # nothing is known about the vulnerabilities of host-b
+    assert ratings([cve("23504"), failed_login(OTHER)], both) == {"23504": "critical"}
+
+
+@pytest.mark.parametrize(
+    ("alert", "rule", "cap"),
+    [
+        (cve("23504"), "23504", "medium"),
+        (failed_login(), "5710", "medium"),
+        (block(), "100210", "low"),
+    ],
+)
+def test_a_severe_alert_under_a_left_out_rule_keeps_the_rating(
+    alert: dict[str, Any], rule: str, cap: str
+) -> None:
+    about = finding("critical", [rule])
+    assert ratings([alert], about) == {rule: cap}
+    assert ratings([alert, attack()], about) == {rule: "critical"}
+    # less severe, of another agent, or reported by another finding
+    assert ratings([alert, attack(level=11)], about) == {rule: cap}
+    assert ratings([alert, attack(OTHER)], about) == {rule: cap}
+    assert ratings([alert, attack()], about, finding("high", ["100220"]))[rule] == cap
+    assert ratings([alert, attack()], about, finding("medium", ["100220"]))[rule] == "critical"
+    # in decision mode the other group has its own finding
+    assert ratings([alert, attack()], finding("critical", [rule], decision={})) == {rule: cap}
+    # the agent may be among those the group does not name
+    crowd = [attack(f"a-{n:02d}") for n in range(AGENTS_MAX + 1)]
+    assert ratings([alert, *crowd], about) == {rule: "critical"}
+    assert (
+        ratings([alert, *crowd], about, finding("high", ["100220"], agents=("a-00",)))[rule] == cap
+    )
+    # every agent is known
+    assert ratings([alert, *crowd[:AGENTS_MAX]], about) == {rule: cap}
+
+
+@pytest.mark.parametrize(("alert", "rule"), [(failed_login, "5710"), (block, "100210")])
+def test_a_named_agent_in_none_of_the_named_groups_keeps_the_rating(alert: Any, rule: str) -> None:
+    alerts = [alert(), attack(OTHER, level=7)]
+    assert ratings(alerts, finding("critical", [rule]))[rule] != "critical"
+    for agents in ((OTHER,), (AGENT, OTHER)):
+        assert ratings(alerts, finding("critical", [rule], agents=agents)) == {rule: "critical"}
+
+
+@pytest.mark.parametrize(("alert", "rule"), [(failed_login(), "5710"), (block(), "100210")])
+def test_a_suspicious_file_change_under_a_left_out_rule_keeps_the_rating(
+    alert: dict[str, Any], rule: str
+) -> None:
+    about = finding("critical", [rule])
+    for path in (SENSITIVE, SSHD):
+        assert ratings([alert, fim_alert(path)], about) == {rule: "critical"}
+        reported = finding("medium", ["550"])
+        assert ratings([alert, fim_alert(path)], about, reported)[rule] != "critical"
+    for harmless in (fim_alert(APP), unchanged_alert(), fim_alert(SENSITIVE, agent=OTHER)):
+        assert ratings([alert, harmless], about)[rule] != "critical"
+    # a cut-off list may hold one
+    many = [fim_alert(f"/etc/default/f{n}") for n in range(FACTS_MAX + 1)]
+    assert ratings([alert, *many], about) == {rule: "critical"}
+
+
+def test_failed_logins_and_blocks_of_the_same_burst_do_not_block_each_other() -> None:
+    severe = {**failed_login(), "rule": {**failed_login()["rule"], "id": "5712", "level": 12}}
+    stopped = {**block(), "rule": {**block()["rule"], "level": 12}}
+    assert ratings([failed_login(), severe, stopped], finding("critical", ["5710"])) == {
+        "5710": "medium"
+    }
+    # a severe attack that nobody reports is not settled by the record of a block
+    assert ratings([block(), severe], finding("critical", ["100210"])) == {"100210": "critical"}
+
+
+def test_file_changes_do_not_keep_the_rating_of_vulnerabilities() -> None:
+    # an update brings both; the CVE finding must not become critical because of it (#119)
+    alerts = [cve("23504"), fim_alert("/etc/cron.d/x")]
+    assert ratings(alerts, finding("critical", ["23504"])) == {"23504": "medium"}
+
+
+def test_only_the_alerts_of_the_same_agent_in_a_shared_group_count() -> None:
+    about = finding("critical", ["23504"])
+    shared = [cve("23504"), cve("23506", status="Solved"), cve("23506", OTHER)]
+    # of host-a only the rule is named; host-b has no alert under it
+    assert ratings(shared, about) == {"23504": "medium"}
+    logins = [failed_login(), fim_alert(APP), fim_alert(SENSITIVE, agent=OTHER)]
+    assert ratings(logins, finding("critical", ["5710"])) == {"5710": "medium"}
+
+
+def test_a_left_out_vulnerability_of_unknown_severity_keeps_the_rating() -> None:
+    custom = vuln_alert("CVE-2025-1", "Untriaged", rule="100300")
+    assert ratings([cve("23504"), custom], finding("critical", ["23504"])) == {"23504": "critical"}
+
+
+def test_a_vulnerability_alert_of_a_high_level_is_judged_by_its_severity() -> None:
+    alert = cve("23505")
+    alert["rule"]["level"] = 13
+    # with and without details
+    details: list[dict[str, Any]] = [alert["data"], {}]
+    for data in details:
+        alerts = [cve("23504"), {**alert, "data": data}]
+        assert ratings(alerts, finding("critical", ["23504"])) == {"23504": "high"}
+    # and says nothing about logins
+    assert ratings([failed_login(), alert], finding("critical", ["5710"])) == {"5710": "medium"}
+
+
+def test_a_severe_alert_of_an_agent_beyond_the_list_of_the_finding() -> None:
+    alerts = [failed_login(name) for name in FLEET]
+    about = finding("critical", ["5710"], agents=FLEET[:AGENTS_MAX])
+    assert ratings(alerts, about) == {"5710": "medium"}
+    alerts.append(attack(FLEET[-1]))
+    assert ratings(alerts, about) == {"5710": "critical"}
+    reported = finding("high", ["100220"], agents=FLEET[-1:])
+    assert ratings(alerts, about, reported)["5710"] == "medium"
+
+
+def test_an_alert_without_cve_data_counts_next_to_another_cap() -> None:
+    bare = cve("23505")
+    bare["data"] = {}
+    alerts = [bare, cve("23505", OTHER, status="Solved"), cve("23504")]
+    # the medium CVE is left out by the finding (no cap at all), or named
+    for rules, severity in ((["23505"], "critical"), (["23504", "23505"], "high")):
+        for agents in ((), (AGENT,), (AGENT, OTHER)):
+            about = finding("critical", rules, agents=agents)
+            assert ratings(alerts, about) == {"+".join(rules): severity}, (rules, agents)
+    # no rule severity to fall back to
+    custom = [{**a, "rule": {**a["rule"], "id": "100300"}} for a in alerts[:2]]
+    about = finding("critical", ["23504", "100300"])
+    assert ratings([*custom, alerts[2]], about) == {"23504+100300": "critical"}
+
+
+def test_a_severe_alert_under_a_left_out_rule_keeps_the_rating_of_a_package_state() -> None:
+    settled = [dpkg_alert("half-configured"), dpkg_alert("installed")]
+    about = finding("critical", ["2904"])
+    for states, cap in ((settled, "info"), (settled[:1], "medium")):
+        assert ratings(states, about) == {"2904": cap}
+        assert ratings([*states, attack(level=15)], about) == {"2904": "critical"}
+        assert ratings([*states, attack(level=11)], about) == {"2904": cap}
+        assert ratings([*states, attack(OTHER, level=15)], about) == {"2904": cap}
+        reported = finding("critical", ["100220"])
+        assert ratings([*states, attack(level=15)], about, reported)["2904"] == cap
+        below = finding("high", ["100220"])
+        assert ratings([*states, attack(level=15)], about, below)["2904"] == "critical"
+        by_group = finding("critical", ["2904"], decision={})
+        assert ratings([*states, attack(level=15)], by_group) == {"2904": cap}
+        # an update brings file changes, too
+        assert ratings([*states, fim_alert("/etc/cron.d/x")], about) == {"2904": cap}
+
+
+def test_a_left_out_vulnerability_only_raises_a_cap_and_never_gives_one() -> None:
+    # nothing is known about host-b under the named rule, whose other CVEs are solved
+    alerts = [cve("23505", status="Solved"), cve("23504", OTHER)]
+    for agents in ((OTHER,), (AGENT, OTHER)):
+        about = finding("critical", ["23505"], agents=agents)
+        assert ratings(alerts, about) == {"23505": "critical"}
