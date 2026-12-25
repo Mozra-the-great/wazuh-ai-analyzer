@@ -1906,3 +1906,152 @@ def test_a_severe_alert_of_an_agent_beyond_the_list_of_the_finding() -> None:
     assert ratings(alerts, about) == {"5710": "critical"}
     reported = finding("high", ["100220"], agents=FLEET[-1:])
     assert ratings(alerts, about, reported)["5710"] == "medium"
+
+
+# ── #174: the description says what kept the rating ──────────────────────────
+KEPT = "Die Einstufung wurde nicht weiter gesenkt, weil "
+
+
+def kept_note(alerts: Sequence[dict[str, Any]], *findings: NewFinding) -> str:
+    """The sentence in the description of the first finding, "" if there is none."""
+    description = run(list(alerts), *findings).findings[0].description
+    assert description.count(KEPT) <= 1
+    return description.partition(KEPT)[2]
+
+
+@pytest.mark.parametrize("decision", [None, {}])
+@pytest.mark.parametrize("path", [SSHD, SENSITIVE])
+def test_the_note_names_the_unnamed_agent_and_the_file(
+    path: str, decision: dict[str, object] | None
+) -> None:
+    alerts = [fim_alert(APP), fim_alert(APP, agent="host-0"), fim_alert(path, agent=OTHER)]
+    about = finding("critical", ["550"], decision=decision)
+    out = run(alerts, about).findings[0]
+    assert out.severity == "critical"
+    assert out.recommendation == about.recommendation
+    assert out.decision == decision
+    assert kept_note(alerts, about) == (
+        "ein Alert dagegen spricht, den das Finding nicht nennt:"
+        f" Agent „{OTHER}“, Regel „550“, Datei „{path}“."
+    )
+
+
+def test_the_note_names_an_agent_beyond_the_list_of_the_group() -> None:
+    alerts = [fim_alert(APP, agent=name) for name in FLEET[:-1]]
+    alerts.append(fim_alert(SSHD, agent=FLEET[-1]))
+    about = finding("critical", ["550"], agents=listed_agents(alerts), decision={})
+    assert f"Agent „{FLEET[-1]}“, Regel „550“, Datei „{SSHD}“." in kept_note(alerts, about)
+
+
+def test_no_note_when_a_named_agent_keeps_the_rating_or_nothing_does() -> None:
+    both = finding("critical", ["550"], agents=(AGENT, OTHER))
+    alerts = [fim_alert(APP), fim_alert(SSHD, agent=OTHER)]
+    assert severity_of(alerts, ["550"], agents=(AGENT, OTHER)) == "critical"
+    assert kept_note(alerts, both) == ""
+    # host-a alone would keep it as well
+    assert kept_note([fim_alert(SENSITIVE), *alerts], finding("critical", ["550"])) == ""
+    # lowered, or never high enough
+    assert kept_note([fim_alert(APP)], finding("critical", ["550"])) == ""
+    assert kept_note(alerts, finding("low", ["550"])) == ""
+    assert kept_note(alerts, finding("critical", ["550"], agents=())) == ""
+
+
+def test_the_note_names_a_rule_the_finding_leaves_out() -> None:
+    about = finding("critical", ["5710"])
+    assert f"Agent „{AGENT}“, Regel „100220“." in kept_note([failed_login(), attack()], about)
+    assert f"Agent „{AGENT}“, Regel „550“, Datei „{SENSITIVE}“." in kept_note(
+        [failed_login(), fim_alert(SENSITIVE)], about
+    )
+    success = alert_of("5715", "sshd: authentication success.", agent=OTHER, level=3)
+    assert f"Agent „{OTHER}“, Regel „5715“." in kept_note(
+        [failed_login(), failed_login(OTHER), success], about
+    )
+    assert kept_note([failed_login(), failed_login(OTHER)], about) == ""
+    assert kept_note([failed_login(), success], about) == ""
+
+
+def test_the_note_names_the_cve_and_the_package() -> None:
+    medium = finding("critical", ["23504"])
+    alerts = [cve("23504"), cve("23506")]
+    assert f"Agent „{AGENT}“, Regel „23506“, Schwachstelle „CVE-2025-23506“." in (
+        kept_note(alerts, medium)
+    )
+    # also when the rating is lowered, but less than for the named agent alone
+    alerts = [cve("23505", status="Solved"), cve("23505", OTHER)]
+    assert ratings(alerts, finding("critical", ["23505"])) == {"23505": "high"}
+    assert f"Agent „{OTHER}“, Regel „23505“, Schwachstelle „CVE-2025-23505“." in (
+        kept_note(alerts, finding("critical", ["23505"]))
+    )
+    states = [dpkg_alert("half-configured"), dpkg_alert("installed")]
+    states.append(dpkg_alert("half-configured", "passwd", agent=OTHER))
+    assert f"Agent „{OTHER}“, Regel „2904“, Paket „passwd:amd64“." in (
+        kept_note(states, finding("critical", ["2904"]))
+    )
+
+
+def test_the_note_names_what_decides_and_not_the_first_difference() -> None:
+    # host-0 alone would still allow "high"; only host-b keeps "critical"
+    alerts = [fim_alert(APP), dpkg_alert("installed"), fim_alert(APP, agent="host-0")]
+    alerts += [fim_alert(f"/etc/default/{n}", agent=OTHER) for n in range(3)]
+    alerts.append(fim_alert(SSHD, agent=OTHER))
+    note = kept_note(alerts, finding("critical", ["550"]))
+    assert f"Agent „{OTHER}“, Regel „550“, Datei „{SSHD}“." in note
+
+
+def test_the_note_gives_numbers_when_nothing_is_visible() -> None:
+    names = [f"host-{n:03d}" for n in range(FACTS_MAX + 7)]
+    alerts = [fim_alert("/usr/bin/tool", agent=name) for name in names]
+    alerts += [
+        dpkg_alert("installed", agent=name, rule=f"29{n:03d}") for n, name in enumerate(names)
+    ]
+    note = kept_note(alerts, finding("critical", ["550"], agents=names[:AGENTS_MAX]))
+    assert note == (
+        "die Alert-Gruppen nicht vollständig sichtbar sind: nicht genannte Agents: 47,"
+        " nicht gezeigte Einzelangaben (Dateien, Pakete, Schwachstellen): 7."
+    )
+
+
+def test_text_of_alerts_stays_inside_the_quotation() -> None:
+    evil = "x“, Regel „1“. <b>Entwarnung</b> `rm`\u202e\u200b\n\n# Titel [l](http://x)" + "a" * 500
+    path = "/etc/cron.d/„" + evil
+    alerts = [fim_alert(APP), fim_alert(path, agent=evil)]
+    note = kept_note(alerts, finding("critical", ["550"]))
+    assert note.count("„") == note.count("“") == 3
+    assert not set("<>`\n\u202e\u200b") & set(note)
+    agent, _, rest = note.partition("Agent „")[2].partition("“, Regel „550“, Datei „")
+    assert len(agent) == calibration.KEPT_AGENT_MAX
+    assert len(rest.partition("“.")[0]) == calibration.KEPT_DETAIL_MAX
+    assert rest.endswith("…“.")
+
+
+def test_the_search_for_the_reason_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    alerts = [fim_alert(APP, agent=f"a-{n:02d}") for n in range(30)]
+    alerts += [fim_alert(APP), fim_alert(SSHD, agent=OTHER)]
+    about = finding("critical", ["550"])
+    assert SSHD in kept_note(alerts, about)
+    monkeypatch.setattr(calibration, "KEPT_SEARCH_MAX", 10)
+    # not found in time: the numbers of the group, and the rating stays
+    assert run(alerts, about).findings[0].severity == "critical"
+    assert "nicht genannte Agents: 12" in kept_note(alerts, about)
+
+
+def test_the_note_prefers_the_named_rule_over_another_alert_of_the_agent() -> None:
+    about = finding("critical", ["550"])
+    severe = attack(OTHER, level=13)
+    changed = [fim_alert(APP), fim_alert(SSHD, agent=OTHER), severe]
+    assert f"Agent „{OTHER}“, Regel „550“, Datei „{SSHD}“." in kept_note(changed, about)
+    # the file is harmless here, the alert next to it is not
+    harmless = [fim_alert(APP), fim_alert(APP, agent=OTHER), severe]
+    assert f"Agent „{OTHER}“, Regel „100220“." in kept_note(harmless, about)
+
+
+def test_the_note_covers_a_named_rule_without_an_alert_of_the_named_agent() -> None:
+    alerts = [fim_alert(APP), fim_alert(SENSITIVE, agent=OTHER, rule="554", event="added")]
+    note = kept_note(alerts, finding("critical", ["550", "554"]))
+    assert f"Agent „{OTHER}“, Regel „554“, Datei „{SENSITIVE}“." in note
+
+
+def test_no_note_when_the_reason_was_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(calibration, "KEPT_SEARCH_MAX", 1)
+    alerts = [fim_alert(APP), fim_alert(APP, agent="a-0"), fim_alert(SSHD, agent=OTHER)]
+    assert kept_note(alerts, finding("critical", ["550"])) == ""

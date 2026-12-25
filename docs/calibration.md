@@ -24,6 +24,15 @@ Rules that hold for every check:
   facts of other agents are no evidence for a named one: when one of the named agents has no
   fact in these groups, the facts lower nothing (the severity of a vulnerability rule still
   caps the finding).
+* When only something the finding does not name keeps the rating up, one sentence in the
+  description says what (#174): the agent, the rule and, if there is one, the file, CVE or
+  package. The checks are run again for the named agents and rules alone; if the rating were
+  lower then, the unnamed ones are added one by one until one of them explains the rating. When
+  none does because the lists are cut off, the sentence gives the number of agents and facts that
+  are not shown. There is no sentence when a named agent keeps the rating under a named rule, or
+  when the finding names no agent. The sentence never changes the severity. Text from alerts in
+  it is cleaned, shortened (agent and rule 80, others 120 characters) and freed of quotation
+  marks, backticks and angle brackets.
 * A failing check never fails the batch; the pipeline keeps the backend's result and
   logs the error. Every change is logged at INFO (`Calibration: ... (tag)`).
 * After a downgrade `overall_risk` may not stay above the most severe finding left, and
