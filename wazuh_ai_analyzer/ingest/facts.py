@@ -134,7 +134,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SHA256_EMPTY: Final = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 # Files an attacker changes to get in or to stay in: a package upgrade does not
-# explain a change here, so such a change is never downgraded.
+# explain a change here, so such a change is never downgraded. The one exception is a
+# file whose content the alert proves to be unchanged (`fim_content_unchanged`).
 _SENSITIVE_EXACT: Final = frozenset(
     {
         "/etc/passwd",
