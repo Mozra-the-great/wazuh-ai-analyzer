@@ -452,14 +452,14 @@ def check_vulnerability(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     active = [f for f in facts if f.get("status", "").lower() != fx.VULN_STATUS_SOLVED]
     complete = (
         bool(facts)
-        and left_out == set()
         and not scope.truncated
         and scope.every_agent_has_facts
         and all(any(f["k"] == fx.FACT_VULN for f in g.get("facts", [])) for g in scope.groups)
     )
     adjustments: list[Adjustment] = []
 
-    if complete and not active:
+    solved = complete and not active
+    if solved and left_out == set():
         return [
             Adjustment(
                 "vuln-solved",
@@ -469,14 +469,21 @@ def check_vulnerability(scope: Scope, evidence: Evidence) -> list[Adjustment]:
             )
         ]
 
-    levels: set[str] = left_out or set()
+    levels: set[str] = set()
     known = left_out is not None
+    undescribed: set[str] = set()  # rules of alerts without CVE data next to others that have it
     for group in scope.groups:
         found = _group_vuln_severities(group)
-        if found is None:
+        from_rule = fx.VULN_RULE_SEVERITY.get(group["rule_id"])
+        described = Scope(scope.finding, [group]).every_agent_has_facts
+        if found is None or (not described and from_rule is None):
             known = False
             break
         levels |= found
+        if not described and from_rule is not None:
+            undescribed.add(from_rule)
+    if levels or solved:  # these two only raise a cap, they never give one of their own
+        levels |= undescribed | (left_out or set())
     cap: Severity | None = None
     if known and levels:
         cap = cast(Severity, min(levels, key=rank))
@@ -502,6 +509,7 @@ def check_vulnerability(scope: Scope, evidence: Evidence) -> list[Adjustment]:
         )
     if (
         complete
+        and left_out == set()
         and active
         and all(
             f.get("cond", "").lower() == fx.VULN_CONDITION_DEFAULT
@@ -535,6 +543,8 @@ def check_transient_package_state(scope: Scope, evidence: Evidence) -> list[Adju
         return []
     facts = scope.facts(fx.FACT_PKG)
     if not facts or any(f.get("st") not in fx.PKG_TRANSIENT_STATES for f in facts):
+        return []
+    if _left_out_alert(scope, evidence, same=lambda group: False):
         return []
     unresolved = [
         f
