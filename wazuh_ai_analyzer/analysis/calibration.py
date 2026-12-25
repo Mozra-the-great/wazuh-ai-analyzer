@@ -910,6 +910,28 @@ def _parts_of(groups: Sequence[AlertGroup], agents: set[str]) -> list[AlertGroup
     return [g for g in parts if g["agents"] or "facts" in g]
 
 
+def _is_one_kind(finding: NewFinding, groups: list[AlertGroup]) -> bool:
+    """One of the checks is meant for these groups. No check applies to a finding that mixes, for
+    example, file changes and vulnerabilities, whichever agents it names."""
+    scope = Scope(finding, groups)
+    return (
+        scope.only_kind(fx.FACT_FIM)
+        or scope.only_kind(fx.FACT_PKG)
+        or all(_is_vulnerability(g) for g in groups)
+        or all(is_block_record(g) for g in groups)
+        or all(is_failed_login(g) and not is_block_record(g) for g in groups)
+    )
+
+
+def _is_solved(part: AlertGroup) -> bool:
+    """Nothing but solved vulnerabilities: never a reason to keep a rating."""
+    facts = part.get("facts", [])
+    return bool(facts) and all(
+        f["k"] == fx.FACT_VULN and f.get("status", "").lower() == fx.VULN_STATUS_SOLVED
+        for f in facts
+    )
+
+
 def _severity_with(
     finding: NewFinding, groups: Sequence[AlertGroup], evidence: Evidence
 ) -> Severity:
@@ -939,6 +961,8 @@ def explain_kept(
             severity = lowered(severity, adjustment.cap)
     rules = set(finding.rule_ids)
     covered = [g for g in evidence.groups if g["rule_id"] in rules]
+    if not _is_one_kind(finding, covered):
+        return []
     alone = _severity_with(finding, _parts_of(covered, named), evidence)
     if rank(alone) <= rank(severity):
         return []
@@ -965,10 +989,12 @@ def explain_kept(
                 if tried > KEPT_SEARCH_MAX:
                     return
                 part = _part_of(group, {agent})
-                if not keeps(agent, part):
+                if _is_solved(part) or not keeps(agent, part):
                     continue
                 single = False
                 for fact in part.get("facts", []):
+                    if _is_solved({**part, "facts": [fact]}):
+                        continue
                     tried += 1
                     if tried > KEPT_SEARCH_MAX:
                         break

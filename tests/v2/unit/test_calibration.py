@@ -2136,3 +2136,46 @@ def test_the_note_admits_that_no_single_reason_was_found() -> None:
     out = run([cve("23504"), *custom], finding("critical", ["23504"])).findings[0]
     assert out.severity == "critical"
     assert out.description.endswith("; der Grund dafür wurde nicht ermittelt.")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        cve("23505", OTHER, status="Solved"),
+        cve("23505", OTHER),
+        dpkg_alert("half-configured", agent=OTHER),
+        failed_login(OTHER),
+        block(OTHER),
+    ],
+)
+def test_no_note_when_the_finding_mixes_kinds_of_rules(other: dict[str, Any]) -> None:
+    # no check applies to such a finding, whoever is affected
+    mixed = finding("critical", ["550", other["rule"]["id"]])
+    alerts = [fim_alert(APP), other]
+    assert run(alerts, mixed).findings[0].severity == "critical"
+    assert kept_note(alerts, mixed) == ""
+    # the same change alone is lowered
+    assert run(alerts, finding("critical", ["550"])).findings[0].severity == "high"
+
+
+def test_a_solved_cve_is_never_the_reason() -> None:
+    about = finding("critical", ["23504", "23505"])
+    solved = cve("23505", OTHER, status="Solved")
+    # the open one is, although the solved one comes first
+    alerts = [cve("23504"), solved, {**cve("23506", OTHER), "rule": solved["rule"]}]
+    assert "Schwachstelle „CVE-2025-23506“." in kept_note(alerts, about)
+    # host-a has an alert without CVE data; next to a solved CVE of host-b it gives no cap
+    bare = {**cve("23505"), "data": {}}
+    out = run([bare, solved], finding("critical", ["23505"])).findings[0]
+    assert out.severity == "critical"
+    assert "CVE-2025" not in out.description
+    assert out.description.endswith("; der Grund dafür wurde nicht ermittelt.")
+
+
+@pytest.mark.parametrize(
+    ("alert", "rule"),
+    [(cve("23504"), "23504"), (failed_login(), "5710"), (block(), "100210")],
+)
+def test_the_note_works_for_every_kind_of_rule(alert: dict[str, Any], rule: str) -> None:
+    about = finding("critical", [rule])
+    assert f"Agent „{AGENT}“, Regel „100220“." in kept_note([alert, attack()], about)
