@@ -22,6 +22,7 @@ from wazuh_ai_analyzer.analysis.calibration import calibrate
 from wazuh_ai_analyzer.analysis.prompt import PROMPT_TEMPLATE, build_prompt
 from wazuh_ai_analyzer.ingest import facts as fx
 from wazuh_ai_analyzer.ingest.sanitize import (
+    AGENTS_MAX,
     FACTS_MAX,
     AlertGroup,
     extract_fact,
@@ -360,6 +361,7 @@ def test_prompt_adds_notes_for_the_kinds_present_only() -> None:
     prompt = build_prompt(groups, "lab", "0123456789abcdef")
     assert "k=fim" in prompt
     assert "dpkg -V" in prompt
+    assert 'content "unchanged"' in prompt
     assert "k=pkg" in prompt
     assert "k=vuln" not in prompt
     note_start = prompt.index("Hinweise zu")
@@ -1054,3 +1056,387 @@ def test_pipeline_merges_and_stores_one_finding(env: PipelineEnv) -> None:
     assert len(stored) == 1
     assert stored[0]["severity"] == "medium"
     assert stored[0]["title"] == "SSH attack 0 (+2 weitere)"
+
+
+# ── #170: content unchanged ──────────────────────────────────────────────────
+SHA256 = "5e" * 32
+SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+SENSITIVE = "/etc/shadow"
+UNCHANGED_TAG = "fim-content-unchanged"
+
+
+def unchanged_alert(path: str = SENSITIVE, *, agent: str = AGENT, **fields: Any) -> dict[str, Any]:
+    """A 550 alert as Wazuh writes it when a file was rewritten with the same content.
+
+    `fields` replaces keys of the `syscheck` object; None removes the key.
+    """
+    alert = fim_alert(path, changed=("inode", "mtime"), agent=agent)
+    alert["syscheck"] |= {
+        "size_after": "120",
+        "perm_after": "rw-r-----",
+        "uid_after": "0",
+        "gid_after": "42",
+        "md5_after": "0a" * 16,
+        "sha1_after": "0b" * 20,
+        "sha256_after": SHA256,
+        "inode_before": 100,
+        "inode_after": 101,
+    }
+    for key, value in fields.items():
+        if value is None:
+            alert["syscheck"].pop(key, None)
+        else:
+            alert["syscheck"][key] = value
+    return alert
+
+
+def rate(*alerts: dict[str, Any], agents: Sequence[str] = (AGENT,)) -> str:
+    decision: dict[str, object] = {}
+    out = run(list(alerts), finding("critical", ["550"], agents=agents, decision=decision))
+    return out.findings[0].severity
+
+
+@pytest.mark.parametrize(
+    "path", [SENSITIVE, "/etc/systemd/system/x.service", "/opt/app/x", "/usr/sbin/tool"]
+)
+def test_unchanged_content_is_capped_at_the_rule_level(path: str) -> None:
+    out = run([unchanged_alert(path)], finding("critical", ["550"], decision={}))
+    got = out.findings[0]
+    assert got.severity == "medium"  # level 7
+    assert "unverändert" in got.description
+    assert "zurückgenommen" in got.description  # says what it cannot see
+    assert got.recommendation.startswith("Zuerst prüfen")
+    assert got.decision is not None
+    assert got.decision["calibration"] == [
+        {"rule": UNCHANGED_TAG, "from": "critical", "to": "medium"}
+    ]
+
+
+@pytest.mark.parametrize(("level", "severity"), [(5, "low"), (12, "high"), (15, "critical")])
+def test_unchanged_content_follows_the_level_of_the_rule(level: int, severity: str) -> None:
+    alert = unchanged_alert()
+    alert["rule"]["level"] = level
+    assert rate(alert) == severity
+
+
+@pytest.mark.parametrize("attribute", ["mtime", "inode"])
+def test_one_metadata_attribute_is_enough(attribute: str) -> None:
+    other = {"mtime": "inode_before", "inode": "mtime_before"}[attribute]
+    fields: dict[str, Any] = {"changed_attributes": [attribute], other: None}
+    alert = unchanged_alert(**fields)
+    assert rate(alert) == "medium"
+
+
+# Every case differs from the accepted alert in one point only. Each has to keep the rating:
+# whoever loosens the proof makes the matching case fail.
+NOT_PROVEN: dict[str, dict[str, Any]] = {
+    "no sha256": {"sha256_after": None},
+    "md5 and sha1 only": {"sha256_after": ""},
+    "sha256 is not a string": {"sha256_after": 5},
+    "sha256 is a list": {"sha256_after": [SHA256]},
+    "sha256 too short": {"sha256_after": SHA256[:-1]},
+    "sha256 too long": {"sha256_after": SHA256 + "0"},
+    "sha256 with a line break": {"sha256_after": SHA256 + "\n"},
+    "sha256 in capitals": {"sha256_after": SHA256.upper()},
+    "sha256 not hexadecimal": {"sha256_after": "zz" * 32},
+    "hash of a file that was not read": {"sha256_after": SHA256_EMPTY},
+    "event added": {"event": "added"},
+    "event deleted": {"event": "deleted"},
+    "no event": {"event": None},
+    "event in capitals": {"event": "Modified"},
+    "event is a list": {"event": ["modified"]},
+    "no mode": {"mode": None},
+    "unknown mode": {"mode": "other"},
+    "mode is a list": {"mode": ["scheduled"]},
+    "no changed attributes": {"changed_attributes": None},
+    "empty changed attributes": {"changed_attributes": []},
+    "nothing changed at all": {
+        "changed_attributes": [],
+        "inode_before": None,
+        "mtime_before": None,
+    },
+    "changed attributes as text": {"changed_attributes": "inode,mtime"},
+    "changed attributes as an object": {"changed_attributes": {"inode": 1, "mtime": 1}},
+    "an attribute that is not a string": {"changed_attributes": ["inode", "mtime", 7]},
+    "an attribute that is a list": {"changed_attributes": ["inode", "mtime", ["size"]]},
+    "an unknown attribute": {"changed_attributes": ["inode", "mtime", "color"]},
+    "an attribute with a space": {"changed_attributes": ["inode", "mtime "]},
+    "an old value is missing": {"inode_before": None},
+    "an old value of an attribute not named": {"changed_attributes": ["mtime"]},
+    "old sha256 although not named": {"sha256_before": "ab" * 32},
+    "old size although not named": {"size_before": "100"},
+    "old permissions although not named": {"perm_before": "rw-rw-rw-"},
+    "old unknown value": {"color_before": "x"},
+    "content diff": {"diff": "> evil"},
+    "permissions not checked": {"perm_after": None},
+    "permissions empty": {"perm_after": ""},
+    "permissions malformed": {"perm_after": "rw-r--r--x"},
+    "permissions not a string": {"perm_after": 640},
+    "owner not checked": {"uid_after": None},
+    "owner malformed": {"uid_after": "root"},
+    "group not checked": {"gid_after": None},
+    "group malformed": {"gid_after": "0 "},
+    "windows permissions for a unix path": {"perm_after": None, "win_perm_after": [{"name": "x"}]},
+}
+CHANGED = {
+    "size": "100",
+    "md5": "0c" * 16,
+    "sha1": "0c" * 20,
+    "sha256": "0c" * 32,
+    "permission": "rw-rw-rw-",
+    "uid": "1000",
+    "gid": "1000",
+    "user_name": "bob",
+    "group_name": "bob",
+    "attributes": "x",
+}
+
+
+@pytest.mark.parametrize("case", NOT_PROVEN)
+def test_anything_else_is_not_proven(case: str) -> None:
+    alert = unchanged_alert(**NOT_PROVEN[case])
+    assert fx.fim_content_unchanged(alert["syscheck"]) is False
+    fact = extract_fact(alert)
+    assert fact is not None
+    assert "content" not in fact
+    assert rate(alert) == "critical"
+
+
+@pytest.mark.parametrize("attribute", CHANGED)
+def test_every_other_changed_attribute_keeps_the_rating(attribute: str) -> None:
+    fields: dict[str, Any] = {
+        "changed_attributes": ["inode", "mtime", attribute],
+        f"{attribute}_before": CHANGED[attribute],
+    }
+    assert rate(unchanged_alert(**fields)) == "critical"
+
+
+def test_changed_permissions_stay_an_indicator() -> None:
+    fields: dict[str, Any] = {
+        "changed_attributes": ["inode", "mtime", "permission"],
+        "permission_before": "x",
+    }
+    fact = extract_fact(unchanged_alert("/usr/bin/ssh", **fields))
+    assert fact is not None
+    assert fact["ind"] == "perm-or-owner"
+    assert "content" not in fact
+
+
+def test_the_path_stays_visible_as_an_indicator() -> None:
+    fact = extract_fact(unchanged_alert())
+    assert fact is not None
+    assert fact["ind"] == "sensitive-path"
+    assert fact["content"] == "unchanged"
+
+
+def test_a_real_change_in_the_same_group_keeps_the_rating() -> None:
+    real = fim_alert("/etc/passwd")
+    assert rate(unchanged_alert(), real) == "critical"
+    assert rate(unchanged_alert(agent=OTHER), real, agents=(AGENT, OTHER)) == "critical"
+    # the same path twice: once rewritten, once really changed
+    assert rate(unchanged_alert(), fim_alert(SENSITIVE)) == "critical"
+
+
+def test_a_real_change_on_an_agent_the_finding_does_not_name_keeps_the_rating() -> None:
+    alerts = (unchanged_alert(), fim_alert("/etc/passwd", agent=OTHER))
+    assert rate(*alerts, agents=(AGENT,)) == "critical"
+
+
+def test_an_unchanged_sensitive_file_does_not_decide_for_the_others() -> None:
+    ordinary = fim_alert("/etc/default/app", agent=OTHER)
+    # like the ordinary change alone: one step above the rule level
+    assert rate(ordinary, agents=(OTHER,)) == "high"
+    assert rate(unchanged_alert(), ordinary, agents=(AGENT, OTHER)) == "high"
+    out = run([unchanged_alert(), ordinary], finding("critical", ["550"], agents=(AGENT, OTHER)))
+    assert "Der Inhalt der gemeldeten" not in out.findings[0].description
+
+
+@pytest.mark.parametrize(("level", "severity"), [(5, "low"), (7, "medium"), (12, "medium")])
+def test_package_activity_still_counts_for_an_unchanged_file(level: int, severity: str) -> None:
+    installed = dpkg_alert("installed", "libfoo")
+    alert = unchanged_alert("/usr/lib/libfoo.so")
+    alert["rule"]["level"] = level
+    assert rate(alert, installed) == severity
+    # not on a sensitive path: package activity never explained a change there
+    alert = unchanged_alert()
+    alert["rule"]["level"] = 12
+    assert rate(alert, installed) == "high"
+
+
+def test_an_unchanged_sensitive_file_never_pulls_the_cap_below_the_rule_level() -> None:
+    alerts = [unchanged_alert(), *PASSWD_PACKAGE, dpkg_alert("installed", "passwd")]
+    alerts = [{**a, "rule": {**a["rule"], "level": 12}} for a in alerts]
+    assert rate(*alerts) == "high"
+
+
+def test_a_system_binary_next_to_an_unchanged_file_keeps_the_rating() -> None:
+    assert rate(unchanged_alert(), fim_alert("/usr/sbin/sshd")) == "critical"
+
+
+WINDOWS: dict[str, Any] = {
+    "perm_after": None,
+    "gid_after": None,
+    "uid_after": "S-1-5-18",
+    "win_perm_after": [{"name": "SYSTEM", "allowed": ["GENERIC_ALL"]}],
+}
+
+
+def test_windows_file_with_unchanged_content() -> None:
+    path = "C:\\Windows\\System32\\drivers\\etc\\hosts"
+    assert rate(unchanged_alert(path, **WINDOWS)) == "medium"
+    broken: list[dict[str, Any]] = [
+        {"win_perm_after": None},
+        {"win_perm_after": []},
+        {"win_perm_after": "x"},
+        {"uid_after": None},
+        {"uid_after": "0"},
+    ]
+    for missing in broken:
+        assert rate(unchanged_alert(path, **{**WINDOWS, **missing})) == "critical", missing
+
+
+SSHD = "/usr/sbin/sshd"  # a system program has no indicator, whatever changed in it
+
+
+def test_a_replaced_program_on_an_agent_the_finding_does_not_name_keeps_the_rating() -> None:
+    alerts = (unchanged_alert(), fim_alert(SSHD, agent=OTHER))
+    assert rate(*alerts, agents=(AGENT,)) == "critical"
+
+
+def test_a_replaced_program_on_an_agent_beyond_the_list_of_a_group_keeps_the_rating() -> None:
+    names = [f"host-{n:02d}" for n in range(AGENTS_MAX + 5)]
+    alerts = [unchanged_alert(agent=name) for name in names[:-1]]
+    alerts.append(fim_alert(SSHD, agent=names[-1]))
+    listed = group_alerts(alerts)[0]["agents"]
+    assert names[-1] not in listed  # so a finding built from the group does not name it
+    assert rate(*alerts, agents=listed) == "critical"
+    # without the program the same finding is lowered
+    assert rate(*alerts[:-1], agents=listed) == "medium"
+
+
+@pytest.mark.parametrize(("rule", "event"), [("554", "added"), ("100200", "modified")])
+def test_a_suspicious_change_of_the_agent_under_another_rule_keeps_the_rating(
+    rule: str, event: str
+) -> None:
+    def other(agent: str) -> dict[str, Any]:
+        return fim_alert("/etc/cron.d/job", agent=agent, rule=rule, event=event, level=5)
+
+    assert rate(unchanged_alert(), other(AGENT)) == "critical"
+    assert rate(unchanged_alert(), other(OTHER)) == "medium"
+
+
+@pytest.mark.parametrize(
+    ("path", "rule", "event"),
+    [
+        ("/usr/lib/systemd/system/x.service", "554", "added"),
+        (SSHD, "100200", "modified"),
+    ],
+)
+def test_a_system_file_of_the_agent_under_another_rule_keeps_the_rating(
+    path: str, rule: str, event: str
+) -> None:
+    def other(agent: str) -> dict[str, Any]:
+        return fim_alert(path, agent=agent, rule=rule, event=event)
+
+    fact = extract_fact(other(AGENT))
+    assert fact is not None
+    assert "ind" not in fact  # only its directory speaks against the downgrade
+    assert rate(unchanged_alert(), other(AGENT)) == "critical"
+    assert rate(unchanged_alert(), other(OTHER)) == "medium"
+    # package activity explains it, like for a change under the same rule
+    assert rate(unchanged_alert(), other(AGENT), dpkg_alert("installed", "x")) == "medium"
+
+
+def test_an_incomplete_list_of_the_agent_under_another_rule_keeps_the_rating() -> None:
+    def many(agent: str) -> list[dict[str, Any]]:
+        return [
+            fim_alert(f"/usr/share/doc/f{n}", agent=agent, rule="554", event="added")
+            for n in range(FACTS_MAX + 1)
+        ]
+
+    assert rate(unchanged_alert(), *many(AGENT)) == "critical"
+    assert rate(unchanged_alert(), *many(OTHER)) == "medium"
+    # the group names only some of its agents, so this one may be among the others
+    crowd = [
+        fim_alert(f"/usr/share/doc/f{n}", agent=f"a-{n:03d}", rule="554", event="added")
+        for n in range(FACTS_MAX + 1)
+    ]
+    assert rate(unchanged_alert(), *crowd) == "critical"
+
+
+def test_the_text_says_that_sensitive_files_are_included() -> None:
+    def text(*alerts: dict[str, Any]) -> str:
+        out = run(list(alerts), finding("critical", ["550"]))
+        assert out.findings[0].severity != "critical"
+        return out.findings[0].description
+
+    installed = dpkg_alert("installed", "passwd")
+    for others in ([*PASSWD_PACKAGE, installed], [fim_alert("/etc/default/app")]):
+        assert "Darunter sind auch Dateien auf sensiblen Pfaden" in text(unchanged_alert(), *others)
+        assert "Darunter" not in text(*others)
+    assert "an den übrigen Änderungen ist nichts" in text(
+        unchanged_alert(), *PASSWD_PACKAGE, installed
+    )
+
+
+def test_a_sensitive_file_is_at_least_low() -> None:
+    alert = unchanged_alert()
+    alert["rule"]["level"] = 3
+    assert rate(alert) == "low"
+    alert = unchanged_alert("/etc/default/app")
+    alert["rule"]["level"] = 3
+    assert rate(alert) == "info"
+
+
+def test_other_severe_alerts_of_the_agent_keep_the_rating_of_unchanged_files() -> None:
+    assert rate(unchanged_alert(), ssh_alert(AGENT, 12)) == "critical"
+
+
+def test_a_cut_off_group_never_counts_as_unchanged() -> None:
+    alerts = [unchanged_alert(f"/etc/ssh/file{n}") for n in range(FACTS_MAX)]
+    assert rate(*alerts) == "medium"
+    assert rate(*alerts, unchanged_alert("/etc/ssh/one-more")) == "critical"
+    installed = dpkg_alert("installed", "openssh-server")
+    assert rate(*alerts, unchanged_alert("/etc/ssh/one-more"), installed) == "critical"
+
+
+def test_unchanged_files_never_push_out_a_real_change() -> None:
+    alerts = [unchanged_alert(f"/etc/ssh/file{n}") for n in range(700)]
+    alerts.append(fim_alert("/root/.ssh/authorized_keys"))
+    facts = group_alerts(alerts)[0]["facts"]
+    assert facts[0]["path"] == "/root/.ssh/authorized_keys"
+    assert rate(*alerts) == "critical"
+
+
+def test_a_file_alert_without_a_path_makes_the_group_incomplete() -> None:
+    nameless = unchanged_alert(path="")
+    group = group_alerts([unchanged_alert(), nameless])[0]
+    assert group["facts_more"] == 1
+    assert rate(unchanged_alert(), nameless) == "critical"
+    no_object = unchanged_alert()
+    del no_object["syscheck"]
+    assert rate(unchanged_alert(), no_object) == "critical"
+    # the same under a custom rule that is not in the list of Wazuh's own rules
+    custom = [unchanged_alert(), unchanged_alert(path="")]
+    for alert in custom:
+        alert["rule"]["id"] = "100200"
+    assert group_alerts(custom)[0]["facts_more"] == 1
+
+
+def test_the_stored_fact_survives_only_if_it_fits() -> None:
+    fact = extract_fact(unchanged_alert())
+    assert sanitize_fact(json.loads(json.dumps(fact))) == fact
+    assert fact is not None
+    broken: list[dict[str, object]] = [
+        {"content": "same"},
+        {"content": True},
+        {"ev": "added"},
+        {"mode": ""},
+        {"chg": ""},
+        {"chg": "inode,mtime,sha256"},
+        {"chg": "inode,mtime,permission"},
+    ]
+    for change in broken:
+        got = sanitize_fact({**fact, **change})
+        assert got is not None
+        assert "content" not in got, change

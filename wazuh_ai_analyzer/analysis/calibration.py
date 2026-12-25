@@ -15,7 +15,8 @@ severity:
 * Evidence beats rating: whatever speaks for real tampering (a sensitive path, a
   path no package installs to, changed owner/permissions, a changed hash without a
   changed size or mtime, other high-level alerts of the same agent, a change in a
-  system directory without any package activity) switches the downgrade off.
+  system directory without any package activity) switches the downgrade off. The path
+  does not count for a file whose content the alert proves to be unchanged (#170).
 * Missing data switches it off as well. A group without facts is never downgraded. When
   a group has more facts than fit, the ones that speak against a downgrade (file
   changes with an indicator, the most severe CVEs, unfinished package states) are kept
@@ -39,6 +40,7 @@ from typing import Final, Protocol, cast
 
 from ..ingest import facts as fx
 from ..ingest.sanitize import (
+    AGENTS_MAX,
     SUMMARY_MAX,
     TEXT_MAX,
     TITLE_MAX,
@@ -100,6 +102,10 @@ def lowered(severity: Severity, cap: Severity) -> Severity:
 
 def less_severe(a: Severity, b: Severity) -> Severity:
     return a if rank(a) >= rank(b) else b
+
+
+def more_severe(a: Severity, b: Severity) -> Severity:
+    return a if rank(a) <= rank(b) else b
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +384,57 @@ FIM_FIRST_STEP: Final = (
 )
 
 
+FIM_UNCHANGED_FIRST_STEP: Final = (
+    "Zuerst prüfen: Welcher Dienst oder welche Automatisierung hat die Datei zur neuen"
+    " Änderungszeit neu geschrieben? Passt nichts dazu, die Anmeldungen und Logs des Hosts um"
+    " diese Zeit ansehen."
+)
+
+
+def _unchanged_is_trusted(scope: Scope, evidence: Evidence, facts: Sequence[AlertFact]) -> bool:
+    """Whether "content unchanged" may count for a finding about `facts`.
+
+    Only when nothing else in the batch could be the reason for the rating:
+
+    * every other file change of the finding's groups is among `facts`, where it is judged.
+      One of an agent the finding does not name is not (the list of agents can be wrong, and
+      a group names at most `AGENTS_MAX`), and a replaced system program has no indicator;
+    * the same agents have no suspicious file change under any rule: one with an indicator, or
+      one in a system directory without package activity. The finding may name only one of the
+      rules it is about;
+    * no list of file changes that may hold these agents was cut off (the finding's own groups
+      included).
+    """
+    judged = {id(f) for f in facts}
+    if any("content" not in f and id(f) not in judged for g in scope.groups for f in g["facts"]):
+        return False
+    agents = {f.get("agent", "") for f in facts}
+    for group in evidence.groups:
+        changes = [f for f in group.get("facts", []) if f["k"] == fx.FACT_FIM]
+        if any(
+            "content" not in f
+            and id(f) not in judged
+            and f.get("agent", "") in agents
+            and (
+                "ind" in f
+                or (
+                    fx.is_system_binary_path(f["path"])
+                    and not evidence.has_package_activity(f.get("agent", ""))
+                )
+            )
+            for f in changes
+        ):
+            return False
+        named = set(group["agents"])
+        if (
+            changes
+            and group.get("facts_more", 0) > 0
+            and (agents & named or len(named) >= AGENTS_MAX)
+        ):
+            return False
+    return True
+
+
 def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bool:
     """Alerts of the same agent that are neither file changes nor package activity but severe."""
     covered = {id(g) for g in scope.groups}
@@ -394,11 +451,14 @@ def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bo
 
 def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     """Scheduled changes after package activity are medium at most, and never rise by more
-    than one step above the rule level without an indicator of tampering."""
+    than one step above the rule level without an indicator of tampering. A file whose content
+    is proven to be unchanged (#170) stays at the rule level, also on a sensitive path."""
     if not scope.only_kind(fx.FACT_FIM):
         return []
     facts = scope.facts(fx.FACT_FIM)
-    if not facts or any("ind" in f for f in facts):
+    trusted = _unchanged_is_trusted(scope, evidence, facts)
+    unchanged = [trusted and "content" in f for f in facts]
+    if not facts or any("ind" in f and not u for f, u in zip(facts, unchanged, strict=True)):
         return []
     agents = {f.get("agent", "") for f in facts}
     if scope.truncated:
@@ -410,11 +470,19 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
         return []
     if scope.truncated and not all(evidence.has_package_activity(a) for a in agents):
         return []
-    anchor = one_step_above(severity_for_level(max(g["max_level"] for g in scope.groups)))
+    rule_level = severity_for_level(max(g["max_level"] for g in scope.groups))
+    anchor = one_step_above(rule_level)
     caps: list[Severity] = []
     explained = False
-    for fact in facts:
-        if evidence.has_package_activity(fact.get("agent", "")):
+    for fact, same in zip(facts, unchanged, strict=True):
+        packages = evidence.has_package_activity(fact.get("agent", ""))
+        if same:
+            # Never rated above a real change in the same place: package activity still counts.
+            if "ind" in fact:  # worth a look even if the rule has no level to speak of
+                caps.append(more_severe(rule_level, "low"))
+            else:
+                caps.append(less_severe(rule_level, "medium") if packages else rule_level)
+        elif packages:
             caps.append("medium")
             explained = True
         elif (
@@ -427,15 +495,37 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
             # A change in a system directory without any package activity stays as rated.
             return []
     cap = min(caps, key=rank)  # the least restrictive one: the most severe cap
+    if all(unchanged):
+        return [
+            Adjustment(
+                "fim-content-unchanged",
+                "Der Inhalt der gemeldeten Dateien ist laut Prüfsumme unverändert, nur"
+                " Änderungszeit oder Inode sind neu. Das passt zu einem Programm, das seine Datei"
+                " mit gleichem Inhalt neu schreibt. Nicht erkennbar ist eine Änderung, die vor der"
+                " Prüfung wieder zurückgenommen wurde. Die Einstufung ist deshalb auf"
+                f" „{cap}“ begrenzt.",
+                cap=cap,
+                first_step=FIM_UNCHANGED_FIRST_STEP,
+            )
+        ]
+    # Said in the text, because the reasons below describe the other files only.
+    exempt = any("ind" in f for f in facts)
+    note = (
+        " Darunter sind auch Dateien auf sensiblen Pfaden oder außerhalb der Paketverzeichnisse;"
+        " ihr Inhalt ist laut Prüfsumme unverändert."
+        if exempt
+        else ""
+    )
+    subject = "den übrigen Änderungen" if exempt else "den Änderungen"
     if explained:
         return [
             Adjustment(
                 "fim-package-activity",
-                "Auf dem Agent gab es zeitnah Paketaktivität (dpkg-Log), und an den Änderungen"
+                f"Auf dem Agent gab es zeitnah Paketaktivität (dpkg-Log), und an {subject}"
                 " ist nichts auffällig: weder sensible Pfade noch Pfade außerhalb der"
                 " Paketverzeichnisse, noch geänderte Rechte oder Eigentümer, noch ein geänderter"
                 " Hash bei gleicher Größe und Änderungszeit. Das spricht für ein Paket-Update;"
-                " ein Beleg für Manipulation liegt nicht vor.",
+                " ein Beleg für Manipulation liegt nicht vor." + note,
                 cap=cap,
                 first_step=FIM_FIRST_STEP,
             )
@@ -445,7 +535,7 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
             "fim-level-anchor",
             "Eine geplante Integritätsprüfung nennt nicht, wann die Änderung stattfand, und es"
             " gibt keinen weiteren Hinweis auf Manipulation. Die Einstufung steigt deshalb"
-            f" höchstens eine Stufe über das Wazuh-Level der Regel (hier „{cap}“).",
+            f" höchstens eine Stufe über das Wazuh-Level der Regel (hier „{cap}“)." + note,
             cap=cap,
             first_step=FIM_FIRST_STEP,
         )

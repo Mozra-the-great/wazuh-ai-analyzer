@@ -66,8 +66,8 @@ class AlertFact(TypedDict, total=False):
     """One whitelisted observation of an alert (`facts.py`). All values are short strings.
 
     `k` is the kind (`fim`, `pkg`, `vuln`), `agent` the agent name. The other keys
-    depend on the kind: fim: `path`, `ev`, `mode`, `chg`, `ind`; pkg: `ts`, `pkg`,
-    `st`, `ver`; vuln: `cve`, `sev`, `status`, `pkg`, `ver`, `cond`.
+    depend on the kind: fim: `path`, `ev`, `mode`, `chg`, `ind`, `content`; pkg: `ts`,
+    `pkg`, `st`, `ver`; vuln: `cve`, `sev`, `status`, `pkg`, `ver`, `cond`.
     """
 
     k: Required[str]
@@ -78,6 +78,7 @@ class AlertFact(TypedDict, total=False):
     mode: str
     chg: str
     ind: str
+    content: str
     pkg: str
     st: str
     ver: str
@@ -231,6 +232,10 @@ def sanitize_fact(raw: object) -> AlertFact | None:
             fact["chg"] = chg
         if ind := _enum_or_empty(data.get("ind"), fx.FIM_INDICATORS):
             fact["ind"] = ind
+        if data.get("content") == fx.FIM_CONTENT_UNCHANGED and fx.fim_claim_fits(
+            event, mode, frozenset(chg.split(","))
+        ):
+            fact["content"] = fx.FIM_CONTENT_UNCHANGED
     elif kind == fx.FACT_PKG:
         state = _enum_or_empty(data.get("st"), fx.PKG_STATES)
         package = clean_text(data.get("pkg"), FACT_NAME_MAX)
@@ -282,6 +287,8 @@ def _fim_fact(syscheck: Mapping[str, object]) -> AlertFact | None:
         fact["chg"] = chg
     if indicator := fx.fim_indicator(path, event, frozenset(chg.split(",")) - {""}):
         fact["ind"] = indicator
+    if fx.fim_content_unchanged(syscheck):
+        fact["content"] = fx.FIM_CONTENT_UNCHANGED
     return fact
 
 
@@ -355,7 +362,9 @@ def _fact_priority(fact: AlertFact) -> int:
     """
     kind = fact["k"]
     if kind == fx.FACT_FIM:
-        return 0 if "ind" in fact else 1
+        if "ind" not in fact:
+            return 2
+        return 1 if "content" in fact else 0  # never let unchanged files push out a real change
     if kind == fx.FACT_VULN:
         severity = fact.get("sev", "")
         return fx.VULN_SEVERITIES.index(severity) if severity in fx.VULN_SEVERITIES else 4
@@ -438,6 +447,9 @@ def group_alerts(alerts: Iterable[object]) -> list[AlertGroup]:
         group.locations.add(clean_text(alert.get("location"), FIELD_MAX))
         if (fact := extract_fact(alert)) is not None:
             group.add_fact(fact)
+        elif rule_id in fx.FIM_RULES or isinstance(alert.get("syscheck"), dict):
+            # A file change that says nothing about itself: the group is incomplete.
+            group.facts_lost += 1
         if len(group.samples) < SAMPLES_MAX:
             group.samples.append(
                 sanitize_sample(

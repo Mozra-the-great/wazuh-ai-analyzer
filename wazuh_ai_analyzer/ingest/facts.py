@@ -5,7 +5,8 @@ samples. That is not enough to tell a package upgrade from tampering, a fixed CV
 from a live one or a transient dpkg state from a broken package, so `sanitize`
 adds a short list of *facts* to the groups of three alert families:
 
-* `fim`   syscheck (file integrity) alerts: path, event, mode, changed attributes
+* `fim`   syscheck (file integrity) alerts: path, event, mode, changed attributes,
+          whether the content is proven to be unchanged
 * `pkg`   dpkg log alerts: package, state or action, version
 * `vuln`  vulnerability-detector alerts: CVE, severity, status, package, condition
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Mapping
 from typing import Final
 
 FACT_FIM: Final = "fim"
@@ -119,8 +121,21 @@ FIM_INDICATORS: Final = frozenset(
     {IND_SENSITIVE, IND_OUTSIDE, IND_ATTRIBUTES, IND_HASH_ONLY, IND_UNKNOWN_CHANGE}
 )
 
+# The only value of the fact key `content`: the alert proves that the content is the same.
+FIM_CONTENT_UNCHANGED: Final = "unchanged"
+# What may differ when the content does not: an allowlist, so an attribute that is not
+# known here (or a new one of a later Wazuh version) means "not proven".
+FIM_METADATA_ATTRIBUTES: Final = frozenset({"mtime", "inode"})
+_UNIX_PERMISSIONS = re.compile(r"[r-][w-][xsS-][r-][w-][xsS-][r-][w-][xtT-]")
+_NUMERIC_ID = re.compile(r"[0-9]{1,10}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+# Hash of no content. The Wazuh agent also reports it for files above its size limit and
+# for symbolic links, whose content it never read, so it proves nothing.
+_SHA256_EMPTY: Final = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
 # Files an attacker changes to get in or to stay in: a package upgrade does not
-# explain a change here, so such a change is never downgraded.
+# explain a change here, so such a change is never downgraded. The one exception is a
+# file whose content the alert proves to be unchanged (`fim_content_unchanged`).
 _SENSITIVE_EXACT: Final = frozenset(
     {
         "/etc/passwd",
@@ -201,6 +216,84 @@ def is_package_path(path: str) -> bool:
 
 def is_system_binary_path(path: str) -> bool:
     return normalise_path(path).startswith(SYSTEM_BINARY_PREFIXES)
+
+
+def fim_content_unchanged(syscheck: Mapping[str, object]) -> bool:
+    """The raw `syscheck` object proves that only `mtime` and/or `inode` of the file changed.
+
+    A "yes" lowers a rating, so everything missing, malformed or contradictory is a "no":
+
+    * the event is `modified` and the mode a known one;
+    * `changed_attributes` is a list that names `mtime` and/or `inode` and nothing else;
+    * `sha256_after` is a real hash (see `_SHA256_EMPTY`). Without it the agent may simply not
+      have hashed the file, and then no hash can show up as changed. MD5 and SHA-1 are not
+      accepted instead, because two contents with the same hash can be made for them;
+    * the old values fit the list: Wazuh writes `<attribute>_before` only for an attribute that
+      changed, so there is one for each named attribute and none for any other;
+    * permissions and owner are in the alert (`_metadata_was_checked`);
+    * there is no content `diff`.
+
+    The values are compared as they are, without cleaning: text that needs cleaning is not
+    what Wazuh writes.
+    """
+    changed = syscheck.get("changed_attributes")
+    if not isinstance(changed, list) or not all(isinstance(name, str) for name in changed):
+        return False
+    names = set(changed)
+    mode = syscheck.get("mode")
+    digest = syscheck.get("sha256_after")
+    return (
+        syscheck.get("event") == "modified"
+        and isinstance(mode, str)
+        and mode in FIM_MODES
+        and bool(names)
+        and names <= FIM_METADATA_ATTRIBUTES
+        and isinstance(digest, str)
+        and _SHA256.fullmatch(digest) is not None
+        and digest != _SHA256_EMPTY
+        and {key for key in syscheck if key.endswith("_before")}
+        == {f"{name}_before" for name in names}
+        and _metadata_was_checked(syscheck)
+        and "diff" not in syscheck
+    )
+
+
+def _metadata_was_checked(syscheck: Mapping[str, object]) -> bool:
+    """The agent compares permissions, owner and group for this file.
+
+    Each of these checks can be switched off. Then a change of it is not in
+    `changed_attributes`, and the current value is missing from the alert.
+    """
+
+    def matches(key: str, pattern: re.Pattern[str]) -> bool:
+        value = syscheck.get(key)
+        return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+    path = syscheck.get("path")
+    if isinstance(path, str) and path.startswith("/"):
+        return (
+            matches("perm_after", _UNIX_PERMISSIONS)
+            and matches("uid_after", _NUMERIC_ID)
+            and matches("gid_after", _NUMERIC_ID)
+        )
+    # Windows: a list of access entries and a SID, no group.
+    permissions, owner = syscheck.get("win_perm_after"), syscheck.get("uid_after")
+    return (
+        isinstance(permissions, list)
+        and bool(permissions)
+        and isinstance(owner, str)
+        and owner.startswith("S-1-")
+    )
+
+
+def fim_claim_fits(event: str, mode: str, changed: frozenset[str]) -> bool:
+    """Whether a stored fact may say `content: unchanged` at all, by its own other fields."""
+    return (
+        event == "modified"
+        and mode in FIM_MODES
+        and bool(changed)
+        and changed <= FIM_METADATA_ATTRIBUTES
+    )
 
 
 def fim_indicator(path: str, event: str, changed: frozenset[str]) -> str:
