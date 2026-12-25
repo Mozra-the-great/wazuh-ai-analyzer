@@ -4,8 +4,8 @@
 # Regenerate (also to bump a version) with Python 3.12:
 #   pip install pip-tools
 #   pip-compile --generate-hashes --strip-extras --output-file=requirements-lint.txt requirements-lint.in
-ruff==0.17.7
-mypy==2.4.1
+ruff==0.17.8
+mypy==2.5.0
 types-requests==2.33.0.20261030
 pip-audit==2.10.1
 # mypy checks the tests too and needs pytest's type information.
