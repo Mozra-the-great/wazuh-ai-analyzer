@@ -447,7 +447,7 @@ def group_alerts(alerts: Iterable[object]) -> list[AlertGroup]:
         group.locations.add(clean_text(alert.get("location"), FIELD_MAX))
         if (fact := extract_fact(alert)) is not None:
             group.add_fact(fact)
-        elif rule_id in fx.FIM_RULES:
+        elif rule_id in fx.FIM_RULES or isinstance(alert.get("syscheck"), dict):
             # A file change that says nothing about itself: the group is incomplete.
             group.facts_lost += 1
         if len(group.samples) < SAMPLES_MAX:

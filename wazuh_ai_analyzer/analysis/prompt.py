@@ -109,7 +109,10 @@ FACTS_NOTES: Final[dict[str, str]] = {
         " als critical ein: high oder critical nur mit einem zweiten Hinweis (Feld ind gesetzt,"
         " sensible Datei wie authorized_keys, sudoers, sshd_config oder PAM, geaenderte Rechte"
         " oder Eigentuemer, Datei ausserhalb der Paketverzeichnisse, kein passendes Ereignis mit"
-        " k=pkg beim selben Agent, weitere auffaellige Alerts desselben Agents). Empfiehl als"
+        " k=pkg beim selben Agent, weitere auffaellige Alerts desselben Agents). content"
+        ' "unchanged" heisst: Der Inhalt dieser einen Datei ist laut Pruefsumme gleich, nur'
+        " Aenderungszeit oder Inode sind neu; ind allein ist bei ihr kein zweiter Hinweis. Ueber"
+        " die anderen Dateien der Gruppe sagt das nichts. Empfiehl als"
         " ersten Schritt `dpkg -V <Paket>` bzw. `rpm -V <Paket>` und erst danach Eindaemmung."
     ),
     "pkg": (

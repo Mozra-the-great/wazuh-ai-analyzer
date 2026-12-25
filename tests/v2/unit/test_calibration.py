@@ -22,6 +22,7 @@ from wazuh_ai_analyzer.analysis.calibration import calibrate
 from wazuh_ai_analyzer.analysis.prompt import PROMPT_TEMPLATE, build_prompt
 from wazuh_ai_analyzer.ingest import facts as fx
 from wazuh_ai_analyzer.ingest.sanitize import (
+    AGENTS_MAX,
     FACTS_MAX,
     AlertGroup,
     extract_fact,
@@ -360,6 +361,7 @@ def test_prompt_adds_notes_for_the_kinds_present_only() -> None:
     prompt = build_prompt(groups, "lab", "0123456789abcdef")
     assert "k=fim" in prompt
     assert "dpkg -V" in prompt
+    assert 'content "unchanged"' in prompt
     assert "k=pkg" in prompt
     assert "k=vuln" not in prompt
     note_start = prompt.index("Hinweise zu")
@@ -1166,6 +1168,15 @@ NOT_PROVEN: dict[str, dict[str, Any]] = {
     "old permissions although not named": {"perm_before": "rw-rw-rw-"},
     "old unknown value": {"color_before": "x"},
     "content diff": {"diff": "> evil"},
+    "permissions not checked": {"perm_after": None},
+    "permissions empty": {"perm_after": ""},
+    "permissions malformed": {"perm_after": "rw-r--r--x"},
+    "permissions not a string": {"perm_after": 640},
+    "owner not checked": {"uid_after": None},
+    "owner malformed": {"uid_after": "root"},
+    "group not checked": {"gid_after": None},
+    "group malformed": {"gid_after": "0 "},
+    "windows permissions for a unix path": {"perm_after": None, "win_perm_after": [{"name": "x"}]},
 }
 CHANGED = {
     "size": "100",
@@ -1237,7 +1248,7 @@ def test_an_unchanged_sensitive_file_does_not_decide_for_the_others() -> None:
     assert rate(ordinary, agents=(OTHER,)) == "high"
     assert rate(unchanged_alert(), ordinary, agents=(AGENT, OTHER)) == "high"
     out = run([unchanged_alert(), ordinary], finding("critical", ["550"], agents=(AGENT, OTHER)))
-    assert "unverändert" not in out.findings[0].description  # not true for all of them
+    assert "Der Inhalt der gemeldeten" not in out.findings[0].description
 
 
 @pytest.mark.parametrize(("level", "severity"), [(5, "low"), (7, "medium"), (12, "medium")])
@@ -1260,6 +1271,99 @@ def test_an_unchanged_sensitive_file_never_pulls_the_cap_below_the_rule_level() 
 
 def test_a_system_binary_next_to_an_unchanged_file_keeps_the_rating() -> None:
     assert rate(unchanged_alert(), fim_alert("/usr/sbin/sshd")) == "critical"
+
+
+WINDOWS: dict[str, Any] = {
+    "perm_after": None,
+    "gid_after": None,
+    "uid_after": "S-1-5-18",
+    "win_perm_after": [{"name": "SYSTEM", "allowed": ["GENERIC_ALL"]}],
+}
+
+
+def test_windows_file_with_unchanged_content() -> None:
+    path = "C:\\Windows\\System32\\drivers\\etc\\hosts"
+    assert rate(unchanged_alert(path, **WINDOWS)) == "medium"
+    broken: list[dict[str, Any]] = [
+        {"win_perm_after": None},
+        {"win_perm_after": []},
+        {"win_perm_after": "x"},
+        {"uid_after": None},
+        {"uid_after": "0"},
+    ]
+    for missing in broken:
+        assert rate(unchanged_alert(path, **{**WINDOWS, **missing})) == "critical", missing
+
+
+SSHD = "/usr/sbin/sshd"  # a system program has no indicator, whatever changed in it
+
+
+def test_a_replaced_program_on_an_agent_the_finding_does_not_name_keeps_the_rating() -> None:
+    alerts = (unchanged_alert(), fim_alert(SSHD, agent=OTHER))
+    assert rate(*alerts, agents=(AGENT,)) == "critical"
+
+
+def test_a_replaced_program_on_an_agent_beyond_the_list_of_a_group_keeps_the_rating() -> None:
+    names = [f"host-{n:02d}" for n in range(AGENTS_MAX + 5)]
+    alerts = [unchanged_alert(agent=name) for name in names[:-1]]
+    alerts.append(fim_alert(SSHD, agent=names[-1]))
+    listed = group_alerts(alerts)[0]["agents"]
+    assert names[-1] not in listed  # so a finding built from the group does not name it
+    assert rate(*alerts, agents=listed) == "critical"
+    # without the program the same finding is lowered
+    assert rate(*alerts[:-1], agents=listed) == "medium"
+
+
+@pytest.mark.parametrize(("rule", "event"), [("554", "added"), ("100200", "modified")])
+def test_a_suspicious_change_of_the_agent_under_another_rule_keeps_the_rating(
+    rule: str, event: str
+) -> None:
+    def other(agent: str) -> dict[str, Any]:
+        return fim_alert("/etc/cron.d/job", agent=agent, rule=rule, event=event, level=5)
+
+    assert rate(unchanged_alert(), other(AGENT)) == "critical"
+    assert rate(unchanged_alert(), other(OTHER)) == "medium"
+
+
+def test_an_incomplete_list_of_the_agent_under_another_rule_keeps_the_rating() -> None:
+    def many(agent: str) -> list[dict[str, Any]]:
+        return [
+            fim_alert(f"/usr/share/doc/f{n}", agent=agent, rule="554", event="added")
+            for n in range(FACTS_MAX + 1)
+        ]
+
+    assert rate(unchanged_alert(), *many(AGENT)) == "critical"
+    assert rate(unchanged_alert(), *many(OTHER)) == "medium"
+    # the group names only some of its agents, so this one may be among the others
+    crowd = [
+        fim_alert(f"/usr/share/doc/f{n}", agent=f"a-{n:03d}", rule="554", event="added")
+        for n in range(FACTS_MAX + 1)
+    ]
+    assert rate(unchanged_alert(), *crowd) == "critical"
+
+
+def test_the_text_says_that_sensitive_files_are_included() -> None:
+    def text(*alerts: dict[str, Any]) -> str:
+        out = run(list(alerts), finding("critical", ["550"]))
+        assert out.findings[0].severity != "critical"
+        return out.findings[0].description
+
+    installed = dpkg_alert("installed", "passwd")
+    for others in ([*PASSWD_PACKAGE, installed], [fim_alert("/etc/default/app")]):
+        assert "Darunter sind auch Dateien auf sensiblen Pfaden" in text(unchanged_alert(), *others)
+        assert "Darunter" not in text(*others)
+    assert "an den übrigen Änderungen ist nichts" in text(
+        unchanged_alert(), *PASSWD_PACKAGE, installed
+    )
+
+
+def test_a_sensitive_file_is_at_least_low() -> None:
+    alert = unchanged_alert()
+    alert["rule"]["level"] = 3
+    assert rate(alert) == "low"
+    alert = unchanged_alert("/etc/default/app")
+    alert["rule"]["level"] = 3
+    assert rate(alert) == "info"
 
 
 def test_other_severe_alerts_of_the_agent_keep_the_rating_of_unchanged_files() -> None:
@@ -1287,6 +1391,14 @@ def test_a_file_alert_without_a_path_makes_the_group_incomplete() -> None:
     group = group_alerts([unchanged_alert(), nameless])[0]
     assert group["facts_more"] == 1
     assert rate(unchanged_alert(), nameless) == "critical"
+    no_object = unchanged_alert()
+    del no_object["syscheck"]
+    assert rate(unchanged_alert(), no_object) == "critical"
+    # the same under a custom rule that is not in the list of Wazuh's own rules
+    custom = [unchanged_alert(), unchanged_alert(path="")]
+    for alert in custom:
+        alert["rule"]["id"] = "100200"
+    assert group_alerts(custom)[0]["facts_more"] == 1
 
 
 def test_the_stored_fact_survives_only_if_it_fits() -> None:

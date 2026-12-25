@@ -126,6 +126,8 @@ FIM_CONTENT_UNCHANGED: Final = "unchanged"
 # What may differ when the content does not: an allowlist, so an attribute that is not
 # known here (or a new one of a later Wazuh version) means "not proven".
 FIM_METADATA_ATTRIBUTES: Final = frozenset({"mtime", "inode"})
+_UNIX_PERMISSIONS = re.compile(r"[r-][w-][xsS-][r-][w-][xsS-][r-][w-][xtT-]")
+_NUMERIC_ID = re.compile(r"[0-9]{1,10}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 # Hash of no content. The Wazuh agent also reports it for files above its size limit and
 # for symbolic links, whose content it never read, so it proves nothing.
@@ -227,6 +229,7 @@ def fim_content_unchanged(syscheck: Mapping[str, object]) -> bool:
       accepted instead, because two contents with the same hash can be made for them;
     * the old values fit the list: Wazuh writes `<attribute>_before` only for an attribute that
       changed, so there is one for each named attribute and none for any other;
+    * permissions and owner are in the alert (`_metadata_was_checked`);
     * there is no content `diff`.
 
     The values are compared as they are, without cleaning: text that needs cleaning is not
@@ -249,7 +252,36 @@ def fim_content_unchanged(syscheck: Mapping[str, object]) -> bool:
         and digest != _SHA256_EMPTY
         and {key for key in syscheck if key.endswith("_before")}
         == {f"{name}_before" for name in names}
+        and _metadata_was_checked(syscheck)
         and "diff" not in syscheck
+    )
+
+
+def _metadata_was_checked(syscheck: Mapping[str, object]) -> bool:
+    """The agent compares permissions, owner and group for this file.
+
+    Each of these checks can be switched off. Then a change of it is not in
+    `changed_attributes`, and the current value is missing from the alert.
+    """
+
+    def matches(key: str, pattern: re.Pattern[str]) -> bool:
+        value = syscheck.get(key)
+        return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+    path = syscheck.get("path")
+    if isinstance(path, str) and path.startswith("/"):
+        return (
+            matches("perm_after", _UNIX_PERMISSIONS)
+            and matches("uid_after", _NUMERIC_ID)
+            and matches("gid_after", _NUMERIC_ID)
+        )
+    # Windows: a list of access entries and a SID, no group.
+    permissions, owner = syscheck.get("win_perm_after"), syscheck.get("uid_after")
+    return (
+        isinstance(permissions, list)
+        and bool(permissions)
+        and isinstance(owner, str)
+        and owner.startswith("S-1-")
     )
 
 

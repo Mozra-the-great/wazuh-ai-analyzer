@@ -83,16 +83,33 @@ proven", and the rules above apply unchanged:
 * a well-formed `sha256_after`. Without a SHA-256 the file may not have been hashed at all.
   MD5 and SHA-1 do not count. The hash of empty content does not count either, because the
   Wazuh agent also reports it for files above its size limit and for symbolic links;
-* a `..._before` value for each named attribute and for no other one, and no content `diff`.
+* a `..._before` value for each named attribute and for no other one, and no content `diff`;
+* the current permissions, owner and group (Windows: `win_perm_after` and the owner). The agent
+  can be told not to check them, and then a change of them is not reported.
 
-In a group with other changes, unchanged files do not count as an indicator, and the
-others are rated as if they were alone; the most severe cap of all files counts. The
-property is ignored when the group is cut off, or when any file in it has an indicator and
-is not proven to be unchanged, also on an agent the finding does not name.
+A file on a sensitive path or outside the package directories stays at least `low`, also for a
+rule of level 0 to 3.
 
-Limits: a change that was reverted before the scan looks the same, and the description
-says so. All values come from the agent. Whoever controls it as root can forge them, but
-can also stop the alerts altogether.
+In a finding with other changes, unchanged files do not count as an indicator and the others
+are rated as if they were alone; the most severe cap of all files counts, and the description
+says that such files are included. The property is ignored, and the rules above apply as if it
+did not exist, when:
+
+* a list of file changes was cut off, in the finding's groups or in another group that holds
+  or may hold the same agent;
+* a group of the finding holds any other file change of an agent the finding does not name (a
+  group names at most 20 agents), whether it has an indicator or not;
+* the same agent has a file change with an indicator under any other rule in the batch.
+
+Limits:
+
+* A change that was reverted before the scan looks the same. The description says so.
+* The Wazuh agent does not compare file capabilities, POSIX ACLs, other extended attributes or
+  SELinux labels, so a change of these next to a new `mtime` is not visible here.
+* With `prefilter_cmd` the agent hashes the output of that command, not the file. A change
+  that the command removes, and that keeps the size, looks unchanged.
+* All values come from the agent. Whoever controls it as root can forge them and gets the
+  file changes of that agent rated at the rule level, but can also stop the alerts altogether.
 
 Limit of the package rule: the check cannot tell which package owns a file. A trojaned binary replaced
 during an unrelated upgrade on the same agent is capped at `medium` and the
