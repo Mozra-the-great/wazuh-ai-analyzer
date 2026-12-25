@@ -1325,6 +1325,28 @@ def test_a_suspicious_change_of_the_agent_under_another_rule_keeps_the_rating(
     assert rate(unchanged_alert(), other(OTHER)) == "medium"
 
 
+@pytest.mark.parametrize(
+    ("path", "rule", "event"),
+    [
+        ("/usr/lib/systemd/system/x.service", "554", "added"),
+        (SSHD, "100200", "modified"),
+    ],
+)
+def test_a_system_file_of_the_agent_under_another_rule_keeps_the_rating(
+    path: str, rule: str, event: str
+) -> None:
+    def other(agent: str) -> dict[str, Any]:
+        return fim_alert(path, agent=agent, rule=rule, event=event)
+
+    fact = extract_fact(other(AGENT))
+    assert fact is not None
+    assert "ind" not in fact  # only its directory speaks against the downgrade
+    assert rate(unchanged_alert(), other(AGENT)) == "critical"
+    assert rate(unchanged_alert(), other(OTHER)) == "medium"
+    # package activity explains it, like for a change under the same rule
+    assert rate(unchanged_alert(), other(AGENT), dpkg_alert("installed", "x")) == "medium"
+
+
 def test_an_incomplete_list_of_the_agent_under_another_rule_keeps_the_rating() -> None:
     def many(agent: str) -> list[dict[str, Any]]:
         return [

@@ -99,7 +99,8 @@ did not exist, when:
   or may hold the same agent;
 * a group of the finding holds any other file change of an agent the finding does not name (a
   group names at most 20 agents), whether it has an indicator or not;
-* the same agent has a file change with an indicator under any other rule in the batch.
+* the same agent has a suspicious file change under any other rule in the batch: one with an
+  indicator, or one in a system directory without package activity.
 
 Limits:
 

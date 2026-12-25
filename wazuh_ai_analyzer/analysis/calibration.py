@@ -399,8 +399,11 @@ def _unchanged_is_trusted(scope: Scope, evidence: Evidence, facts: Sequence[Aler
     * every other file change of the finding's groups is among `facts`, where it is judged.
       One of an agent the finding does not name is not (the list of agents can be wrong, and
       a group names at most `AGENTS_MAX`), and a replaced system program has no indicator;
-    * the same agents have no suspicious file change under any rule, and no list of file
-      changes that may hold them was cut off (the finding's own groups included).
+    * the same agents have no suspicious file change under any rule: one with an indicator, or
+      one in a system directory without package activity. The finding may name only one of the
+      rules it is about;
+    * no list of file changes that may hold these agents was cut off (the finding's own groups
+      included).
     """
     judged = {id(f) for f in facts}
     if any("content" not in f and id(f) not in judged for g in scope.groups for f in g["facts"]):
@@ -408,7 +411,19 @@ def _unchanged_is_trusted(scope: Scope, evidence: Evidence, facts: Sequence[Aler
     agents = {f.get("agent", "") for f in facts}
     for group in evidence.groups:
         changes = [f for f in group.get("facts", []) if f["k"] == fx.FACT_FIM]
-        if any("ind" in f and "content" not in f and f.get("agent", "") in agents for f in changes):
+        if any(
+            "content" not in f
+            and id(f) not in judged
+            and f.get("agent", "") in agents
+            and (
+                "ind" in f
+                or (
+                    fx.is_system_binary_path(f["path"])
+                    and not evidence.has_package_activity(f.get("agent", ""))
+                )
+            )
+            for f in changes
+        ):
             return False
         named = set(group["agents"])
         if (
