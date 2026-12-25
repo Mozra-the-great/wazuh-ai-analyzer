@@ -18,10 +18,10 @@ collects what is merged but not released yet, so the next release notes can be w
   and the finding was lowered. In LLM mode the same holds for a suspicious file change under a
   rule the finding leaves out. Alert groups have a new field `agents_more` (only when agents are
   missing in the list), and the description of a finding in decision mode counts them (#172).
-- In LLM mode the caps for vulnerabilities, failed logins and block records notice when a finding
-  leaves out the rule of a more severe alert of the same agent, or names an agent that has no
-  alert under its rules. Before, such a finding could be lowered to `medium` or `low`. One finding
-  per rule is rated as before (#175, see `docs/calibration.md`).
+- In LLM mode the caps for vulnerabilities, package states, failed logins and block records notice
+  when a finding leaves out the rule of a more severe alert of the same agent, or names an agent
+  that has no alert under its rules. Before, such a finding could be lowered to `medium`, `low` or
+  `info`. One finding per rule is rated as before (#175, see `docs/calibration.md`).
 - When a finding keeps its rating only because of an agent or a rule it does not name, its
   description says which one, with the file, CVE or package (#174).
 - The line below the product name on the login page and in the dashboard header is gone; the

@@ -1908,6 +1908,47 @@ def test_a_severe_alert_of_an_agent_beyond_the_list_of_the_finding() -> None:
     assert ratings(alerts, about, reported)["5710"] == "medium"
 
 
+def test_an_alert_without_cve_data_counts_next_to_another_cap() -> None:
+    bare = cve("23505")
+    bare["data"] = {}
+    alerts = [bare, cve("23505", OTHER, status="Solved"), cve("23504")]
+    # the medium CVE is left out by the finding (no cap at all), or named
+    for rules, severity in ((["23505"], "critical"), (["23504", "23505"], "high")):
+        for agents in ((), (AGENT,), (AGENT, OTHER)):
+            about = finding("critical", rules, agents=agents)
+            assert ratings(alerts, about) == {"+".join(rules): severity}, (rules, agents)
+    # no rule severity to fall back to
+    custom = [{**a, "rule": {**a["rule"], "id": "100300"}} for a in alerts[:2]]
+    about = finding("critical", ["23504", "100300"])
+    assert ratings([*custom, alerts[2]], about) == {"23504+100300": "critical"}
+
+
+def test_a_severe_alert_under_a_left_out_rule_keeps_the_rating_of_a_package_state() -> None:
+    settled = [dpkg_alert("half-configured"), dpkg_alert("installed")]
+    about = finding("critical", ["2904"])
+    for states, cap in ((settled, "info"), (settled[:1], "medium")):
+        assert ratings(states, about) == {"2904": cap}
+        assert ratings([*states, attack(level=15)], about) == {"2904": "critical"}
+        assert ratings([*states, attack(level=11)], about) == {"2904": cap}
+        assert ratings([*states, attack(OTHER, level=15)], about) == {"2904": cap}
+        reported = finding("critical", ["100220"])
+        assert ratings([*states, attack(level=15)], about, reported)["2904"] == cap
+        below = finding("high", ["100220"])
+        assert ratings([*states, attack(level=15)], about, below)["2904"] == "critical"
+        by_group = finding("critical", ["2904"], decision={})
+        assert ratings([*states, attack(level=15)], by_group) == {"2904": cap}
+        # an update brings file changes, too
+        assert ratings([*states, fim_alert("/etc/cron.d/x")], about) == {"2904": cap}
+
+
+def test_a_left_out_vulnerability_only_raises_a_cap_and_never_gives_one() -> None:
+    # nothing is known about host-b under the named rule, whose other CVEs are solved
+    alerts = [cve("23505", status="Solved"), cve("23504", OTHER)]
+    for agents in ((OTHER,), (AGENT, OTHER)):
+        about = finding("critical", ["23505"], agents=agents)
+        assert ratings(alerts, about) == {"23505": "critical"}
+
+
 # ── #174: the description says what kept the rating ──────────────────────────
 KEPT = "Die Einstufung wurde nicht weiter gesenkt, weil "
 
