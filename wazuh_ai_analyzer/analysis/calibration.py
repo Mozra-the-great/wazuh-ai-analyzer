@@ -869,6 +869,7 @@ CHECKS: Final[tuple[Callable[[Scope, Evidence], list[Adjustment]], ...]] = (
 
 
 # ── #174: what kept the rating ───────────────────────────────────────────────
+KEPT_NOTE: Final = "Die Einstufung wurde nicht weiter gesenkt"
 KEPT_AGENT_MAX: Final = 80
 KEPT_DETAIL_MAX: Final = 120
 KEPT_SEARCH_MAX: Final = 300  # how many agents and facts are tried per finding
@@ -953,44 +954,59 @@ def explain_kept(
         return rank(_severity_with(finding, parts, evidence)) <= rank(severity)
 
     tried = 0
-    for group in sorted(evidence.groups, key=lambda g: g["rule_id"] not in rules):
-        others = _known_agents(group)[0]
-        for agent in sorted(others - named if group["rule_id"] in rules else others):
-            tried += 1
-            if tried > KEPT_SEARCH_MAX:
-                break
-            part = _part_of(group, {agent})
-            if not keeps(agent, part):
-                continue
-            what = ""
-            for fact in part.get("facts", []):
+
+    def reasons() -> Iterator[tuple[str, AlertGroup, AlertFact | None]]:
+        """Every agent with a rule, and a fact if one is enough, that keeps the rating."""
+        nonlocal tried
+        for group in sorted(evidence.groups, key=lambda g: g["rule_id"] not in rules):
+            others = _known_agents(group)[0]
+            for agent in sorted(others - named if group["rule_id"] in rules else others):
                 tried += 1
                 if tried > KEPT_SEARCH_MAX:
-                    break
-                if keeps(agent, {**part, "facts": [fact]}):
-                    label, key = _FACT_LABEL[fact["k"]]
-                    value = cast(dict[str, object], fact).get(key, "")
-                    what = f", {label} {_quoted(value, KEPT_DETAIL_MAX)}" if value else ""
-                    break
-            return [
-                Adjustment(
-                    "kept-by-unnamed",
-                    "Die Einstufung wurde nicht weiter gesenkt, weil ein Alert dagegen spricht, den"
-                    f" das Finding nicht nennt: Agent {_quoted(agent, KEPT_AGENT_MAX)}, Regel"
-                    f" {_quoted(group['rule_id'], KEPT_AGENT_MAX)}{what}.",
-                )
-            ]
+                    return
+                part = _part_of(group, {agent})
+                if not keeps(agent, part):
+                    continue
+                single = False
+                for fact in part.get("facts", []):
+                    tried += 1
+                    if tried > KEPT_SEARCH_MAX:
+                        break
+                    if keeps(agent, {**part, "facts": [fact]}):
+                        single = True
+                        yield agent, group, fact
+                if not single:
+                    yield agent, group, None
+
+    found = reasons()
+    first = next(found, None)
+    if first is not None:
+        agent, group, fact = first
+        what = ""
+        if fact is not None:
+            label, key = _FACT_LABEL[fact["k"]]
+            value = cast(dict[str, object], fact).get(key, "")
+            what = f", {label} {_quoted(value, KEPT_DETAIL_MAX)}" if value else ""
+        others = "unter anderem " if next(found, None) is not None else ""
+        return [
+            Adjustment(
+                "kept-by-unnamed",
+                f"{KEPT_NOTE}, weil {others}ein Alert dagegen spricht, den das Finding nicht nennt:"
+                f" Agent {_quoted(agent, KEPT_AGENT_MAX)}, Regel"
+                f" {_quoted(group['rule_id'], KEPT_AGENT_MAX)}{what}.",
+            )
+        ]
     cut = covered
     if not any(g.get("agents_more", 0) or g.get("facts_more", 0) for g in cut):
         cut = evidence.groups
     agents_more = sum(g.get("agents_more", 0) for g in cut)
     facts_more = sum(g.get("facts_more", 0) for g in cut)
-    if not agents_more and not facts_more:
-        return []
+    if tried > KEPT_SEARCH_MAX or not (agents_more or facts_more):
+        return [Adjustment("kept-unknown", f"{KEPT_NOTE}; der Grund dafür wurde nicht ermittelt.")]
     return [
         Adjustment(
             "kept-by-hidden",
-            "Die Einstufung wurde nicht weiter gesenkt, weil die Alert-Gruppen nicht vollständig"
+            f"{KEPT_NOTE}, weil die Alert-Gruppen nicht vollständig"
             f" sichtbar sind: nicht genannte Agents: {agents_more}, nicht gezeigte Einzelangaben"
             f" (Dateien, Pakete, Schwachstellen): {facts_more}.",
         )
@@ -1128,7 +1144,11 @@ def calibrate(
     for finding in result.findings:
         scope = _scope(finding, groups)
         adjustments = [a for check in CHECKS for a in check(scope, evidence)]
-        adjustments += explain_kept(finding, evidence, adjustments)
+        try:
+            adjustments += explain_kept(finding, evidence, adjustments)
+        except Exception:
+            # Only a sentence is missing then; the ratings of the batch must not depend on it.
+            log.warning("Calibration: no reason found for %r", finding.title, exc_info=True)
         updated = apply_adjustments(finding, adjustments)
         if updated is not finding:
             touched = True

@@ -1950,7 +1950,7 @@ def test_a_left_out_vulnerability_only_raises_a_cap_and_never_gives_one() -> Non
 
 
 # ── #174: the description says what kept the rating ──────────────────────────
-KEPT = "Die Einstufung wurde nicht weiter gesenkt, weil "
+KEPT = calibration.KEPT_NOTE + ", weil "
 
 
 def kept_note(alerts: Sequence[dict[str, Any]], *findings: NewFinding) -> str:
@@ -2071,9 +2071,12 @@ def test_the_search_for_the_reason_is_bounded(monkeypatch: pytest.MonkeyPatch) -
     about = finding("critical", ["550"])
     assert SSHD in kept_note(alerts, about)
     monkeypatch.setattr(calibration, "KEPT_SEARCH_MAX", 10)
-    # not found in time: the numbers of the group, and the rating stays
-    assert run(alerts, about).findings[0].severity == "critical"
-    assert "nicht genannte Agents: 12" in kept_note(alerts, about)
+    # not found in time: nothing is claimed, although the group has unnamed agents
+    out = run(alerts, about).findings[0]
+    assert out.severity == "critical"
+    assert out.description.endswith(
+        "Die Einstufung wurde nicht weiter gesenkt; der Grund dafür wurde nicht ermittelt."
+    )
 
 
 def test_the_note_prefers_the_named_rule_over_another_alert_of_the_agent() -> None:
@@ -2092,7 +2095,44 @@ def test_the_note_covers_a_named_rule_without_an_alert_of_the_named_agent() -> N
     assert f"Agent „{OTHER}“, Regel „554“, Datei „{SENSITIVE}“." in note
 
 
-def test_no_note_when_the_reason_was_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(calibration, "KEPT_SEARCH_MAX", 1)
-    alerts = [fim_alert(APP), fim_alert(APP, agent="a-0"), fim_alert(SSHD, agent=OTHER)]
-    assert kept_note(alerts, finding("critical", ["550"])) == ""
+def test_the_note_says_when_there_are_more_reasons(monkeypatch: pytest.MonkeyPatch) -> None:
+    about = finding("critical", ["550"])
+    alerts = [fim_alert(APP), fim_alert(SSHD, agent=OTHER)]
+    assert kept_note(alerts, about).startswith("ein Alert dagegen spricht")
+    more = (
+        fim_alert(SENSITIVE, agent=OTHER),  # the same agent
+        fim_alert(SSHD, agent="host-c"),  # another one
+        attack("host-b"),  # another rule
+    )
+    for alert in more:
+        note = kept_note([*alerts, alert], about)
+        assert note.startswith("unter anderem ein Alert dagegen spricht"), alert
+        assert note.count("Agent „") == 1
+
+
+def test_an_error_in_the_explanation_costs_only_the_sentence(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args: object) -> list[calibration.Adjustment]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(calibration, "explain_kept", broken)
+    lowered = finding("critical", ["550"], decision={})
+    kept = finding("critical", ["554"], title="kept", decision={})
+    alerts = [fim_alert(APP), fim_alert(SENSITIVE, rule="554")]
+    with caplog.at_level(logging.WARNING):
+        out = run(alerts, lowered, kept)
+    assert {f.title: f.severity for f in out.findings} == {"finding": "high", "kept": "critical"}
+    assert "no reason found for 'kept'" in caplog.text
+    assert calibration.KEPT_NOTE not in "".join(f.description for f in out.findings)
+
+
+def test_the_note_admits_that_no_single_reason_was_found() -> None:
+    # host-a has an alert without CVE data under a custom rule; only the alert of host-b next to
+    # it shows that the rule is about vulnerabilities
+    bare = {**cve("23504"), "data": {}}
+    custom = [bare, cve("23504", OTHER, status="Solved")]
+    custom = [{**a, "rule": {**a["rule"], "id": "100300"}} for a in custom]
+    out = run([cve("23504"), *custom], finding("critical", ["23504"])).findings[0]
+    assert out.severity == "critical"
+    assert out.description.endswith("; der Grund dafür wurde nicht ermittelt.")
