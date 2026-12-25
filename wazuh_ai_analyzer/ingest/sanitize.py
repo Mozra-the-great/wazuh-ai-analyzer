@@ -100,6 +100,8 @@ class AlertGroup(TypedDict):
     facts: NotRequired[list[AlertFact]]
     # How many facts were left out because of `FACTS_MAX` (only when > 0).
     facts_more: NotRequired[int]
+    # How many agents are not in `agents` because of `AGENTS_MAX` (only when > 0).
+    agents_more: NotRequired[int]
 
 
 def clean_text(value: object, limit: int, *, multiline: bool = False) -> str:
@@ -196,6 +198,9 @@ def sanitize_group(group: object) -> AlertGroup:
             more = max(as_int(data.get("facts_more")), 0) + max(len(raw_facts) - FACTS_MAX, 0)
             if more:
                 result["facts_more"] = more
+    unnamed = max(as_int(data.get("agents_more")), 0)
+    if unnamed:
+        result["agents_more"] = unnamed
     return result
 
 
@@ -371,6 +376,17 @@ def _fact_priority(fact: AlertFact) -> int:
     return 0 if fact.get("st") in fx.PKG_TRANSIENT_STATES else 1
 
 
+def _spread(facts: Iterable[AlertFact]) -> list[AlertFact]:
+    """The first fact of every agent, then the second of every agent, and so on."""
+    seen: dict[str, int] = {}
+    rounds: list[tuple[int, AlertFact]] = []
+    for fact in facts:
+        agent = fact.get("agent", "")
+        seen[agent] = seen.get(agent, 0) + 1
+        rounds.append((seen[agent], fact))
+    return [fact for _, fact in sorted(rounds, key=lambda item: item[0])]
+
+
 class _GroupBuilder:
     __slots__ = (
         "agents",
@@ -417,6 +433,9 @@ class _GroupBuilder:
     def kept_facts(self) -> tuple[list[AlertFact], int]:
         """At most FACTS_MAX facts, the ones that matter most first, and how many are missing."""
         ordered = [f for p in sorted(self.facts) for f in self.facts[p].values()]
+        if len(ordered) > FACTS_MAX:
+            # One agent with many facts must not hide that the others have some as well.
+            ordered = [f for p in sorted(self.facts) for f in _spread(self.facts[p].values())]
         return ordered[:FACTS_MAX], max(len(ordered) - FACTS_MAX, 0) + self.facts_lost
 
 
@@ -477,5 +496,7 @@ def group_alerts(alerts: Iterable[object]) -> list[AlertGroup]:
             entry["facts"] = facts
             if missing:
                 entry["facts_more"] = missing
+        if len(g.agents) > AGENTS_MAX:
+            entry["agents_more"] = len(g.agents) - AGENTS_MAX
         result.append(entry)
     return sorted(result, key=lambda g: g["max_level"], reverse=True)

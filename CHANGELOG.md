@@ -12,6 +12,12 @@ collects what is merged but not released yet, so the next release notes can be w
   present and equal) are rated at most like their Wazuh rule level, also on sensitive paths.
   Before, a file rewritten with the same content could stay `critical` (#170, see
   `docs/calibration.md`).
+- The severity calibration looks at every agent in the alert groups of a finding, not only at
+  the ones the finding names. Before, a replaced system program or a change of `/etc/shadow` on
+  an agent that the model left out, or that was beyond the 20 agents a group names, was ignored
+  and the finding was lowered. In LLM mode the same holds for a suspicious file change under a
+  rule the finding leaves out. Alert groups have a new field `agents_more` (only when agents are
+  missing in the list), and the description of a finding in decision mode counts them (#172).
 - The line below the product name on the login page and in the dashboard header is gone; the
   heading stands alone. The demo data of the UI tests uses neutral names.
 - The dashboard is built with kern 0.19.0 (was 0.14.0). No visible change; the hash of the

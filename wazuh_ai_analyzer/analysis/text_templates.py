@@ -49,18 +49,21 @@ def _plural(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _listed(items: Sequence[str], shown: int) -> str:
+def _listed(items: Sequence[str], shown: int, *, more: int = 0) -> str:
+    """At most `shown` items and the number of the others; `more` are missing in `items`."""
     text = ", ".join(items[:shown])
-    return f"{text} und {len(items) - shown} weitere" if len(items) > shown else text
+    rest = max(len(items) - shown, 0) + more
+    return f"{text} und {rest} weitere" if rest else text
 
 
 def _facts(group: AlertGroup) -> list[str]:
+    unnamed = group.get("agents_more", 0)
     lines = [
         f"Wazuh-Regel {group['rule_id']} (Level {group['max_level']}):"
         f" {group['description'] or 'ohne Beschreibung'}.",
         f"{_plural(group['count'], 'Alert', 'Alerts')} auf"
-        f" {_plural(len(group['agents']), 'Agent', 'Agents')}:"
-        f" {_listed(group['agents'], AGENTS_SHOWN)}.",
+        f" {_plural(len(group['agents']) + unnamed, 'Agent', 'Agents')}:"
+        f" {_listed(group['agents'], AGENTS_SHOWN, more=unnamed)}.",
     ]
     stamps = sorted(s["ts"] for s in group["samples"] if s["ts"])
     if stamps:

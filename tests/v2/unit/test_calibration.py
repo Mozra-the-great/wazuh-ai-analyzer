@@ -18,6 +18,7 @@ from v2.helpers import FakeClock
 from v2.pipeline_support import PipelineEnv, gemini_ok, make_env
 from wazuh_ai_analyzer.analysis import calibration
 from wazuh_ai_analyzer.analysis.backend import AnalysisResult
+from wazuh_ai_analyzer.analysis.blocked import blocked_finding
 from wazuh_ai_analyzer.analysis.calibration import calibrate
 from wazuh_ai_analyzer.analysis.prompt import PROMPT_TEMPLATE, build_prompt
 from wazuh_ai_analyzer.ingest import facts as fx
@@ -862,12 +863,15 @@ def test_cut_off_facts_of_another_agent_block_the_package_explanation() -> None:
     alerts += [fim_alert(f"/usr/bin/tool{n}", agent=OTHER) for n in range(20)]
     alerts.append(dpkg_alert("installed", "pkg", agent=AGENT))
     group = next(g for g in group_alerts(alerts) if g["rule_id"] == "550")
-    assert {f["agent"] for f in group["facts"]} == {AGENT}  # host-b is cut off
-    out = run(alerts, finding("critical", ["550"], agents=(AGENT, OTHER)))
-    assert out.findings[0].severity == "critical"
-    # for host-a alone the explanation holds
-    only_a = run(alerts, finding("critical", ["550"], agents=(AGENT,)))
-    assert only_a.findings[0].severity == "medium"
+    assert group["facts_more"] == 40
+    for agents in ((AGENT, OTHER), (AGENT,)):  # also when the finding leaves host-b out (#172)
+        out = run(alerts, finding("critical", ["550"], agents=agents))
+        assert out.findings[0].severity == "critical"
+    out = run(
+        [*alerts, dpkg_alert("installed", "pkg", agent=OTHER)],
+        finding("critical", ["550"], agents=(AGENT,)),
+    )
+    assert out.findings[0].severity == "medium"
 
 
 # ── #80: blocked lines, failed logins, merging ───────────────────────────────
@@ -1440,3 +1444,253 @@ def test_the_stored_fact_survives_only_if_it_fits() -> None:
         got = sanitize_fact({**fact, **change})
         assert got is not None
         assert "content" not in got, change
+
+
+# ── #172: agents and rules the finding does not name ─────────────────────────
+APP = "/etc/default/app"
+FLEET = [f"host-{n:02d}" for n in range(AGENTS_MAX + 5)]
+
+
+def severity_of(
+    alerts: Sequence[dict[str, Any]],
+    rules: Sequence[str],
+    *,
+    agents: Sequence[str] = (AGENT,),
+    llm: bool = False,
+) -> str:
+    decision: dict[str, object] | None = None if llm else {}
+    out = run(list(alerts), finding("critical", rules, agents=agents, decision=decision))
+    return out.findings[0].severity
+
+
+def listed_agents(alerts: Sequence[dict[str, Any]], rule: str = "550") -> list[str]:
+    return next(g["agents"] for g in group_alerts(alerts) if g["rule_id"] == rule)
+
+
+def test_a_group_counts_the_agents_it_does_not_name() -> None:
+    group = group_alerts([fim_alert(APP, agent=name) for name in FLEET])[0]
+    assert group["agents"] == FLEET[:AGENTS_MAX]
+    assert group["agents_more"] == 5
+    assert sanitize_group(json.loads(json.dumps(group))) == group
+    exact = group_alerts([fim_alert(APP, agent=name) for name in FLEET[:AGENTS_MAX]])[0]
+    assert "agents_more" not in exact
+    for broken in (0, -3, "x", None):
+        assert "agents_more" not in sanitize_group({**group, "agents_more": broken})
+
+
+@pytest.mark.parametrize("changed", [SSHD, SENSITIVE])
+@pytest.mark.parametrize("packages", [False, True])
+def test_a_change_on_an_unnamed_agent_keeps_the_rating(changed: str, packages: bool) -> None:
+    pair = [fim_alert(APP), fim_alert(changed, agent=OTHER)]
+    fleet = [fim_alert(APP, agent=name) for name in FLEET[:-1]]
+    fleet.append(fim_alert(changed, agent=FLEET[-1]))
+    if packages:  # on every agent but the one with the change
+        pair.append(dpkg_alert("installed"))
+        fleet += [dpkg_alert("installed", agent=name) for name in FLEET[:-1]]
+    assert FLEET[-1] not in listed_agents(fleet)
+    for llm in (False, True):
+        assert severity_of(pair, ["550"], llm=llm) == "critical"
+        assert severity_of(fleet, ["550"], agents=listed_agents(fleet), llm=llm) == "critical"
+
+
+def test_a_change_on_an_unnamed_agent_that_is_explained_as_well_does_not() -> None:
+    alerts = [fim_alert(APP), fim_alert(APP, agent=OTHER)]
+    assert severity_of(alerts, ["550"]) == "high"
+    # the most severe cap counts: host-a alone would be medium
+    assert severity_of([*alerts, dpkg_alert("installed")], ["550"]) == "high"
+    alerts = [fim_alert(SSHD), fim_alert(SSHD, agent=OTHER), dpkg_alert("installed")]
+    assert severity_of(alerts, ["550"]) == "critical"
+    alerts.append(dpkg_alert("installed", agent=OTHER))
+    assert severity_of(alerts, ["550"]) == "medium"
+
+
+@pytest.mark.parametrize("agents", [AGENTS_MAX, AGENTS_MAX + 5, FACTS_MAX])
+@pytest.mark.parametrize("files", [1, 4])
+@pytest.mark.parametrize("llm", [False, True])
+def test_an_ordinary_update_of_many_agents_is_medium(agents: int, files: int, llm: bool) -> None:
+    names = [f"host-{n:03d}" for n in range(agents)]
+    # in the order in which agents report: one after the other
+    alerts = [fim_alert(f"/usr/bin/tool{k}", agent=a) for a in names for k in range(files)]
+    alerts += [dpkg_alert("installed", f"pkg{k}", agent=a) for a in names for k in range(files)]
+    named = listed_agents(alerts)
+    assert severity_of(alerts, ["550"], agents=named, llm=llm) == "medium"
+    # one agent without a package update is enough
+    alerts = [a for a in alerts if a["location"] == "syscheck" or a["agent"]["name"] != names[-1]]
+    assert severity_of(alerts, ["550"], agents=named, llm=llm) == "critical"
+
+
+def test_an_agent_that_is_visible_nowhere_keeps_the_rating() -> None:
+    names = [f"host-{n:03d}" for n in range(FACTS_MAX + 1)]
+    alerts = [fim_alert("/usr/bin/tool", agent=name) for name in names]
+    alerts += [
+        dpkg_alert("installed", agent=name, rule=f"29{n:03d}") for n, name in enumerate(names)
+    ]
+    assert severity_of(alerts, ["550"], agents=names[:AGENTS_MAX]) == "critical"
+    alerts = [a for a in alerts if a["agent"]["name"] != names[-1]]
+    assert severity_of(alerts, ["550"], agents=names[:AGENTS_MAX]) == "medium"
+
+
+def test_facts_over_the_cap_show_every_agent_first() -> None:
+    alerts = [fim_alert(f"/usr/lib/f{n}", agent=AGENT) for n in range(FACTS_MAX + 5)]
+    alerts.append(fim_alert("/usr/lib/x", agent=OTHER))
+    alerts.append(fim_alert(SENSITIVE, agent=AGENT))
+    facts = group_alerts(alerts)[0]["facts"]
+    assert [f["path"] for f in facts[:4]] == [SENSITIVE, "/usr/lib/f0", "/usr/lib/x", "/usr/lib/f1"]
+
+
+def test_severe_alerts_of_an_unnamed_agent_keep_the_rating() -> None:
+    alerts = [fim_alert(APP), fim_alert(APP, agent=OTHER), ssh_alert(OTHER, 12)]
+    assert severity_of(alerts, ["550"]) == "critical"
+    # the agent is in the group with the severe alerts, but not in its list
+    crowd = [ssh_alert(name, 12) for name in FLEET]
+    assert severity_of([fim_alert(APP, agent=FLEET[-1]), *crowd], ["550"], agents=FLEET[-1:]) == (
+        "critical"
+    )
+    assert severity_of([fim_alert(APP), *crowd[:AGENTS_MAX]], ["550"]) == "high"
+
+
+@pytest.mark.parametrize("path", [SSHD, SENSITIVE])
+def test_a_language_model_may_leave_out_the_rule_of_the_change(path: str) -> None:
+    left_out = fim_alert(path, rule="554", event="added")
+    assert severity_of([fim_alert(APP), left_out], ["550"], llm=True) == "critical"
+    # in decision mode the other group has its own finding
+    assert severity_of([fim_alert(APP), left_out], ["550"]) == "high"
+    # nothing suspicious, or another agent
+    for harmless in (
+        fim_alert(APP, rule="554", event="added"),
+        fim_alert(path, rule="554", event="added", agent=OTHER),
+    ):
+        assert severity_of([fim_alert(APP), harmless], ["550"], llm=True) == "high"
+
+
+def test_a_named_agent_without_a_change_under_the_named_rules_counts_as_well() -> None:
+    both = (AGENT, OTHER)
+    for other in (fim_alert(SENSITIVE, agent=OTHER, rule="554"), ssh_alert(OTHER, 12)):
+        assert severity_of([fim_alert(APP), other], ["550"], agents=both, llm=True) == "critical"
+        assert severity_of([fim_alert(APP), other], ["550"], llm=True) == "high"
+
+
+@pytest.mark.parametrize(
+    ("alerts", "rule", "lowered_to"),
+    [
+        (
+            [
+                vuln_alert("CVE-2025-1", "High", rule="23505", status="Solved"),
+                vuln_alert("CVE-2025-2", "Critical", rule="23506", agent=OTHER),
+            ],
+            "23505",
+            "info",
+        ),
+        (
+            [
+                dpkg_alert("half-configured"),
+                dpkg_alert("installed"),
+                dpkg_alert("half-configured", agent=OTHER, rule="100300"),
+            ],
+            "2904",
+            "info",
+        ),
+        ([fim_alert(APP), fim_alert(APP, agent=OTHER, rule="100200")], "550", "high"),
+    ],
+)
+def test_facts_of_other_agents_are_no_evidence_for_a_named_one(
+    alerts: list[dict[str, Any]], rule: str, lowered_to: str
+) -> None:
+    for llm in (False, True):
+        assert severity_of(alerts, [rule], llm=llm) == lowered_to
+        # the finding is about host-b, but names the rule of host-a
+        assert severity_of(alerts, [rule], agents=(OTHER,), llm=llm) == "critical"
+        # one named agent with facts does not stand for the other
+        assert severity_of(alerts, [rule], agents=(AGENT, OTHER), llm=llm) == "critical"
+    # without a named agent the facts of the rule decide
+    assert severity_of(alerts, [rule], agents=()) == lowered_to
+
+
+def test_a_cut_off_list_of_a_left_out_rule_keeps_the_rating_of_a_language_model() -> None:
+    def added(directory: str, agent: str = AGENT) -> list[dict[str, Any]]:
+        return [
+            fim_alert(f"{directory}/f{n}", rule="554", event="added", agent=agent)
+            for n in range(FACTS_MAX + 1)
+        ]
+
+    ordinary = [fim_alert(APP), *added("/etc/default")]
+    installed = dpkg_alert("installed")
+    assert severity_of(ordinary, ["550"], llm=True) == "critical"
+    assert severity_of([*ordinary, installed], ["550"], llm=True) == "medium"
+    # a list full of indicators of another agent can have lost one of this agent
+    full = [fim_alert(APP), installed, *added("/etc/cron.d", OTHER)]
+    full.append(fim_alert("/etc/default/x", rule="554", event="added"))
+    assert severity_of(full, ["550"], llm=True) == "critical"
+
+
+def test_open_cves_of_an_unnamed_agent_block_info() -> None:
+    solved = vuln_alert("CVE-2025-1", "High", rule="23505", status="Solved")
+    active = vuln_alert("CVE-2025-1", "High", rule="23505", agent=OTHER, condition="Package < 2")
+    assert severity_of([solved], ["23505"]) == "info"
+    assert severity_of([solved, active], ["23505"]) == "high"
+
+
+def test_an_agent_without_a_fact_blocks_info() -> None:
+    solved = vuln_alert("CVE-2025-1", "High", rule="23505", status="Solved")
+    unknown = vuln_alert("", "High", rule="23505", agent=OTHER)
+    assert extract_fact(unknown) is None
+    assert severity_of([solved, unknown], ["23505"]) == "critical"
+    settled = [dpkg_alert("half-configured"), dpkg_alert("installed", stamp=T0)]
+    assert severity_of(settled, ["2904"]) == "info"
+    elsewhere = dpkg_alert("half-configured", agent=OTHER, location="journald")
+    assert severity_of([*settled, elsewhere], ["2904"]) == "medium"
+
+
+def test_a_feed_lag_must_hold_for_unnamed_agents_as_well() -> None:
+    version = "2.36-9+deb12u7"
+    alerts = [
+        vuln_alert("CVE-2025-1", "High", rule="23505", package="libc-bin", version=version, agent=a)
+        for a in (AGENT, OTHER)
+    ]
+    alerts.append(dpkg_alert("installed"))
+    assert severity_of(alerts, ["23505"]) == "high"
+    assert severity_of([*alerts, dpkg_alert("installed", agent=OTHER)], ["23505"]) == "medium"
+
+
+def test_an_unfinished_package_of_an_unnamed_agent_blocks_info() -> None:
+    later = "2026-11-27T03:00:09.000+0000"
+    alerts = [dpkg_alert("half-configured"), dpkg_alert("half-configured", agent=OTHER)]
+    alerts.append(dpkg_alert("installed", stamp=later))
+    assert severity_of(alerts, ["2904"]) == "medium"
+    alerts.append(dpkg_alert("installed", stamp=later, agent=OTHER))
+    assert severity_of(alerts, ["2904"]) == "info"
+
+
+def test_a_successful_login_of_an_unnamed_agent_switches_the_cap_off() -> None:
+    def failed(agent: str) -> dict[str, Any]:
+        return alert_of("5710", "sshd: Attempt to login using a non-existent user", agent=agent)
+
+    def success(agent: str) -> dict[str, Any]:
+        return alert_of("5715", "sshd: authentication success.", agent=agent, level=3)
+
+    pair = [failed(AGENT), failed(OTHER)]
+    assert severity_of(pair, ["5710"]) == "medium"
+    assert severity_of([*pair, success(OTHER)], ["5710"]) == "critical"
+    assert severity_of([*pair, success("host-c")], ["5710"]) == "medium"
+    # more agents than the group names: the success may belong to one of them
+    crowd = [failed(name) for name in FLEET]
+    named = listed_agents(crowd, "5710")
+    assert severity_of(crowd, ["5710"], agents=named) == "medium"
+    assert severity_of([*crowd, success(FLEET[-1])], ["5710"], agents=named) == "critical"
+    # the same the other way round
+    many = [success(name) for name in FLEET]
+    assert severity_of([failed(FLEET[-1]), *many], ["5710"], agents=FLEET[-1:]) == "critical"
+
+
+def test_the_description_counts_the_agents_that_are_not_named() -> None:
+    def text(names: Sequence[str]) -> str:
+        group = group_alerts([ssh_alert(name) for name in names])[0]
+        return blocked_finding(group, "safety", provider="X").description
+
+    assert "25 Alerts auf 25 Agents: host-00, host-01, host-02, host-03, host-04 und 20" in (
+        text(FLEET)
+    )
+    assert "auf 6 Agents: host-00, host-01, host-02, host-03, host-04 und 1 weitere." in (
+        text(FLEET[:6])
+    )
+    assert "auf 2 Agents: host-00, host-01." in text(FLEET[:2])

@@ -17,6 +17,13 @@ Rules that hold for every check:
 * Evidence of tampering switches a check off. Missing data does as well: a group
   without facts is never downgraded, and a group whose facts were cut off counts as
   unknown wherever the cut-off part could matter (see "Facts").
+* A finding is judged by **all** facts of its groups, also those of agents it does not name.
+  `affected_agents` cannot rule an agent out: a language model may leave one out, and a group
+  names at most 20 (`agents_more` counts the others, only when there are any). A change on such
+  an agent keeps the rating unless the same check would lower it as well. The other way round,
+  facts of other agents are no evidence for a named one: when one of the named agents has no
+  fact in these groups, the facts lower nothing (the severity of a vulnerability rule still
+  caps the finding).
 * A failing check never fails the batch; the pipeline keeps the backend's result and
   logs the error. Every change is logged at INFO (`Calibration: ... (tag)`).
 * After a downgrade `overall_risk` may not stay above the most severe finding left, and
@@ -41,7 +48,10 @@ When a group has more facts than the cap, the ones that speak against a downgrad
 kept first, also while the alerts are being grouped: file changes with an indicator
 (those with unchanged content after the real ones), the
 most severe CVEs, unfinished package states. An indicator or a critical CVE can
-therefore never be pushed out by ordinary facts that came earlier. `facts_more` counts
+therefore never be pushed out by ordinary facts that came earlier. Among equally important
+facts every agent gets one before any agent gets a second, so an update of up to 60 agents
+stays visible for each of them. With `BATCH_MAX` far above its default of 25, an ordinary
+update of more than 60 agents in one batch keeps its rating, also `critical`. `facts_more` counts
 what was left out and the file-integrity alerts without a path, and a group with `facts_more` is treated as incomplete where the
 missing part matters: no CVE severity from the facts (the rule decides), no `info` for a
 package list, no "no package activity" cap for file changes.
@@ -55,9 +65,18 @@ proven to be unchanged, see below): a sensitive path (`authorized_keys`, `sudoer
 to (`/tmp`, `/home`, `/usr/local`, `/opt`, Windows paths), a change of owner, permissions
 or attributes, a changed hash without a changed size or mtime, or a modification without
 known changed attributes. The same holds if another alert of level 12 or higher exists
-for the same agent in the batch.
+for the same agent in the batch, or for an agent that may be among those its group does not
+name.
 
-Without indicator:
+The rating also stays when an agent of the finding's groups has no fact at all (more than 60
+agents, or an alert without a path), so nobody can tell what changed there. A finding of a
+language model may leave out a rule as well as an agent. In LLM mode the rating therefore
+also stays when another rule has a suspicious file change of the same agents: one with an
+indicator, or one in a system directory without package activity. A cut-off list of another
+rule counts as suspicious unless all agents have package activity. In decision mode every
+group is its own finding, so this does not apply.
+
+Without indicator, the least restrictive of the caps of all changes counts:
 
 * package activity on the agent (any dpkg fact in the batch or in a batch of the last
   24 hours): at most `medium`, recommendation starts with `dpkg -V <package>`;
@@ -97,8 +116,6 @@ did not exist, when:
 
 * a list of file changes was cut off, in the finding's groups or in another group that holds
   or may hold the same agent;
-* a group of the finding holds any other file change of an agent the finding does not name (a
-  group names at most 20 agents), whether it has an indicator or not;
 * the same agent has a suspicious file change under any other rule in the batch: one with an
   indicator, or one in a system directory without package activity.
 
@@ -149,7 +166,8 @@ the final state is unknown: at most `medium`, recommendation starts with
 * **Failed logins alone.** A finding whose rules are all failed-authentication rules
   (sshd 5710/5711/5712/5716/5720/5758/5760/5763, PAM 5503/5551, syslog 2501/2502, 40111,
   Windows 60122/60204, or a description that says so) is `medium` at most, unless the
-  batch holds a successful login of the same agent (sshd 5715, PAM 5501, Windows 60106,
+  batch holds a successful login of an agent of these rules (or of one that may be among the
+  agents a group does not name; sshd 5715, PAM 5501, Windows 60106,
   or a description like "Accepted password"). Level 3 rules do not reach the analyzer with
   the default `MIN_LEVEL=5`, so a success is only visible when the operator lowered it
   or a composite rule fired.
