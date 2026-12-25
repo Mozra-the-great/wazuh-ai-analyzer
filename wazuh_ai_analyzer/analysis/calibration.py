@@ -15,7 +15,8 @@ severity:
 * Evidence beats rating: whatever speaks for real tampering (a sensitive path, a
   path no package installs to, changed owner/permissions, a changed hash without a
   changed size or mtime, other high-level alerts of the same agent, a change in a
-  system directory without any package activity) switches the downgrade off.
+  system directory without any package activity) switches the downgrade off. The path
+  does not count for a file whose content the alert proves to be unchanged (#170).
 * Missing data switches it off as well. A group without facts is never downgraded. When
   a group has more facts than fit, the ones that speak against a downgrade (file
   changes with an indicator, the most severe CVEs, unfinished package states) are kept
@@ -378,6 +379,17 @@ FIM_FIRST_STEP: Final = (
 )
 
 
+FIM_UNCHANGED_FIRST_STEP: Final = (
+    "Zuerst prüfen: Welcher Dienst oder welche Automatisierung hat die Datei zur neuen"
+    " Änderungszeit neu geschrieben? Passt nichts dazu, die Anmeldungen und Logs des Hosts um"
+    " diese Zeit ansehen."
+)
+
+
+def _tampering_indicator(fact: AlertFact) -> bool:
+    return "ind" in fact and "content" not in fact
+
+
 def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bool:
     """Alerts of the same agent that are neither file changes nor package activity but severe."""
     covered = {id(g) for g in scope.groups}
@@ -394,11 +406,19 @@ def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bo
 
 def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     """Scheduled changes after package activity are medium at most, and never rise by more
-    than one step above the rule level without an indicator of tampering."""
+    than one step above the rule level without an indicator of tampering. A file whose content
+    is proven to be unchanged (#170) stays at the rule level, also on a sensitive path."""
     if not scope.only_kind(fx.FACT_FIM):
         return []
     facts = scope.facts(fx.FACT_FIM)
-    if not facts or any("ind" in f for f in facts):
+    # "Content unchanged" only counts when everything the finding covers is known: no fact was
+    # cut off, and none of its groups holds a suspicious change, not even on an agent the
+    # finding does not name (its agent list can be incomplete). Otherwise it is ignored.
+    trusted = not scope.truncated and not any(
+        _tampering_indicator(f) for g in scope.groups for f in g["facts"]
+    )
+    unchanged = [trusted and "content" in f for f in facts]
+    if not facts or any("ind" in f and not u for f, u in zip(facts, unchanged, strict=True)):
         return []
     agents = {f.get("agent", "") for f in facts}
     if scope.truncated:
@@ -410,11 +430,27 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
         return []
     if scope.truncated and not all(evidence.has_package_activity(a) for a in agents):
         return []
-    anchor = one_step_above(severity_for_level(max(g["max_level"] for g in scope.groups)))
+    rule_level = severity_for_level(max(g["max_level"] for g in scope.groups))
+    if all(unchanged):
+        return [
+            Adjustment(
+                "fim-content-unchanged",
+                "Der Inhalt der gemeldeten Dateien ist laut Prüfsumme unverändert, nur"
+                " Änderungszeit oder Inode sind neu. Das passt zu einem Programm, das seine Datei"
+                " mit gleichem Inhalt neu schreibt. Nicht erkennbar ist eine Änderung, die vor der"
+                " Prüfung wieder zurückgenommen wurde. Die Einstufung bleibt höchstens beim"
+                f" Wazuh-Level der Regel (hier „{rule_level}“).",
+                cap=rule_level,
+                first_step=FIM_UNCHANGED_FIRST_STEP,
+            )
+        ]
+    anchor = one_step_above(rule_level)
     caps: list[Severity] = []
     explained = False
-    for fact in facts:
-        if evidence.has_package_activity(fact.get("agent", "")):
+    for fact, same in zip(facts, unchanged, strict=True):
+        if same:
+            caps.append(rule_level)
+        elif evidence.has_package_activity(fact.get("agent", "")):
             caps.append("medium")
             explained = True
         elif (

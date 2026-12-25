@@ -31,17 +31,18 @@ the facts are stored in `batches.raw_groups` and read back through `sanitize_gro
 
 | kind | source | fields |
 |------|--------|--------|
-| `fim` | top-level `syscheck` object | `path`, `ev` (added/modified/deleted), `mode`, `chg` (changed attributes), `ind` (indicator, see below) |
+| `fim` | top-level `syscheck` object | `path`, `ev` (added/modified/deleted), `mode`, `chg` (changed attributes), `ind` (indicator, see below), `content` (`unchanged` when proven, see below) |
 | `pkg` | alerts of a `dpkg.log` source (status and action lines) | `pkg`, `st` (state or action), `ver`, `ts` |
 | `vuln` | `data.vulnerability` of alerts from `vulnerability-detector` | `cve`, `sev`, `status`, `pkg`, `ver`, `cond` |
 
 The dpkg and vulnerability facts are only built from the log source that really writes
 them: the same words in any other log are attacker-writable and give no fact.
 When a group has more facts than the cap, the ones that speak against a downgrade are
-kept first, also while the alerts are being grouped: file changes with an indicator, the
+kept first, also while the alerts are being grouped: file changes with an indicator
+(those with unchanged content after the real ones), the
 most severe CVEs, unfinished package states. An indicator or a critical CVE can
 therefore never be pushed out by ordinary facts that came earlier. `facts_more` counts
-what was left out, and a group with `facts_more` is treated as incomplete where the
+what was left out and the file-integrity alerts without a path, and a group with `facts_more` is treated as incomplete where the
 missing part matters: no CVE severity from the facts (the rule decides), no `info` for a
 package list, no "no package activity" cap for file changes.
 
@@ -64,7 +65,34 @@ Without indicator:
 * no package activity in any other case (in particular a program or library in a
   system directory): the rating stays as it is.
 
-Limit: the check cannot tell which package owns a file. A trojaned binary replaced
+### Content unchanged (#170)
+
+A program that rewrites its own file with the same content gives an alert in which only
+`mtime` and `inode` differ. When the alert **proves** that, the path is no reason to keep
+the rating: such a change is capped at the severity of the rule level (level 7 = `medium`),
+also on a sensitive path, outside the package directories and without package activity.
+
+The proof needs all of these; anything missing, malformed or contradictory means "not
+proven", and the rules above apply unchanged:
+
+* event `modified` with a known mode;
+* `changed_attributes` names `mtime` and/or `inode` and nothing else. Size, hashes, owner,
+  permissions, attributes and any unknown name rule it out;
+* a well-formed `sha256_after`. Without a SHA-256 the file may not have been hashed at all.
+  MD5 and SHA-1 do not count. The hash of empty content does not count either, because the
+  Wazuh agent also reports it for files above its size limit and for symbolic links;
+* a `..._before` value for each named attribute and for no other one, and no content `diff`.
+
+In a group with other changes, unchanged files do not count as an indicator, and the
+others are rated as if they were alone, but the cap is never below the rule level. The
+property is ignored when the group is cut off, or when any file in it has an indicator and
+is not proven to be unchanged, also on an agent the finding does not name.
+
+Limits: a change that was reverted before the scan looks the same, and the description
+says so. All values come from the agent. Whoever controls it as root can forge them, but
+can also stop the alerts altogether.
+
+Limit of the package rule: the check cannot tell which package owns a file. A trojaned binary replaced
 during an unrelated upgrade on the same agent is capped at `medium` and the
 recommendation tells the reader to verify it with `dpkg -V` first.
 
