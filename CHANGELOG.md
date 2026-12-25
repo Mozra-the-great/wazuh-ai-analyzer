@@ -18,6 +18,10 @@ collects what is merged but not released yet, so the next release notes can be w
   and the finding was lowered. In LLM mode the same holds for a suspicious file change under a
   rule the finding leaves out. Alert groups have a new field `agents_more` (only when agents are
   missing in the list), and the description of a finding in decision mode counts them (#172).
+- In LLM mode the caps for vulnerabilities, failed logins and block records notice when a finding
+  leaves out the rule of a more severe alert of the same agent, or names an agent that has no
+  alert under its rules. Before, such a finding could be lowered to `medium` or `low`. One finding
+  per rule is rated as before (#175, see `docs/calibration.md`).
 - The line below the product name on the login page and in the dashboard header is gone; the
   heading stands alone. The demo data of the UI tests uses neutral names.
 - The dashboard is built with kern 0.19.0 (was 0.14.0). No visible change; the hash of the

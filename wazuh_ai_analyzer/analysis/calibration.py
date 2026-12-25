@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Protocol, cast
 
@@ -131,8 +131,10 @@ class Evidence:
         groups: Sequence[AlertGroup],
         history: History | None,
         batch_id: int,
+        findings: Sequence[NewFinding] = (),
     ) -> None:
         self.groups = list(groups)
+        self.findings = list(findings)  # of the whole result, as the backend rated them
         self._history = history
         self._batch_id = batch_id
         self._package_facts: list[AlertFact] | None = None
@@ -252,6 +254,124 @@ def _may_hold(group: AlertGroup, agents: set[str]) -> bool:
     return group.get("agents_more", 0) > 0 or bool(agents & set(group["agents"]))
 
 
+def _known_agents(group: AlertGroup) -> tuple[set[str], bool]:
+    """The agents that `group` or its facts name, and whether these are all of them."""
+    known = set(group["agents"]) | {f.get("agent", "") for f in group.get("facts", [])}
+    return known, len(known) >= len(group["agents"]) + group.get("agents_more", 0)
+
+
+@dataclass(frozen=True, slots=True)
+class LeftOut:
+    """A group under a rule the finding does not name, and the agents both have in common."""
+
+    group: AlertGroup
+    agents: set[str]
+    hidden: bool  # the lists of agents are cut off: there may be more of them
+
+
+def _left_out(scope: Scope, evidence: Evidence) -> Iterator[LeftOut]:
+    """The other groups that may be about the same agents (#175).
+
+    Only a language model can leave a rule out; in decision mode a finding is one group.
+    """
+    if scope.finding.decision is not None:
+        return
+    own = {id(g) for g in scope.groups}
+    agents = set(scope.finding.affected_agents)
+    complete = True
+    for group in scope.groups:
+        known, every = _known_agents(group)
+        agents |= known
+        complete = complete and every
+    for group in evidence.groups:
+        if id(group) in own:
+            continue
+        known, every = _known_agents(group)
+        hidden = not complete or not every
+        if agents & known or hidden:
+            yield LeftOut(group, agents & known, hidden)
+
+
+def _reported(evidence: Evidence, group: AlertGroup, agent: str | None, severity: Severity) -> bool:
+    """Another finding names the rule of `group` for `agent` and is at least `severity`.
+
+    Without this, one finding per rule (the usual answer of a model) would look as if every
+    finding left the other rules out. A less severe finding does not count: the alert would
+    then be rated lower than it is. An agent that is not in the list of the group (None: not
+    known at all) cannot be named by any finding, so the rule is enough.
+    """
+    return any(
+        group["rule_id"] in f.rule_ids
+        and rank(f.severity) <= rank(severity)
+        and (agent not in group["agents"] or not f.affected_agents or agent in f.affected_agents)
+        for f in evidence.findings
+    )
+
+
+def _left_out_alert(
+    scope: Scope,
+    evidence: Evidence,
+    *,
+    same: Callable[[AlertGroup], bool],
+    files: bool = False,
+) -> bool:
+    """Whether a severe alert of the same agents is under a rule that the finding leaves out
+    and that no other finding reports. Groups for which `same` holds do not count.
+
+    Severe is a high Wazuh level (not for file changes, package states and vulnerabilities,
+    which have checks of their own) and, with `files`, a suspicious file change.
+    """
+    for left in _left_out(scope, evidence):
+        group = left.group
+        if same(group):
+            continue
+        agents: set[str | None] = set()
+        if group["max_level"] >= SUSPICIOUS_LEVEL and not _only_observations(group):
+            agents |= left.agents
+            agents |= {None} if left.hidden else set()
+        if files:
+            changes = [f for f in group.get("facts", []) if f["k"] == fx.FACT_FIM]
+            if changes and group.get("facts_more", 0) > 0:
+                agents |= left.agents
+                agents |= {None} if left.hidden else set()
+            agents |= {
+                f.get("agent", "")
+                for f in changes
+                if f.get("agent", "") in left.agents and _is_suspicious(f, evidence)
+            }
+        severity = severity_for_level(group["max_level"])
+        if any(not _reported(evidence, group, agent, severity) for agent in agents):
+            return True
+    return False
+
+
+def _names_other_agents(scope: Scope) -> bool:
+    """A named agent is in none of the groups: the finding is about something else as well."""
+    known = {a for g in scope.groups for a in _known_agents(g)[0]}
+    return not set(scope.finding.affected_agents) <= known
+
+
+def _only_observations(group: AlertGroup) -> bool:
+    """The group only holds file changes, package states or vulnerabilities."""
+    kinds = {f["k"] for f in group.get("facts", [])}
+    return bool(kinds) and kinds <= {fx.FACT_FIM, fx.FACT_PKG, fx.FACT_VULN}
+
+
+def _is_suspicious(fact: AlertFact, evidence: Evidence) -> bool:
+    """A file change with an indicator, or in a system directory without package activity."""
+    return (
+        fact["k"] == fx.FACT_FIM
+        and "content" not in fact
+        and (
+            "ind" in fact
+            or (
+                fx.is_system_binary_path(fact["path"])
+                and not evidence.has_package_activity(fact.get("agent", ""))
+            )
+        )
+    )
+
+
 def _scope(finding: NewFinding, groups: Sequence[AlertGroup]) -> Scope:
     rules = set(finding.rule_ids)
     return Scope(finding, [g for g in groups if g["rule_id"] in rules])
@@ -284,18 +404,55 @@ def _group_vuln_severities(group: AlertGroup) -> set[str] | None:
     return {from_rule} if from_rule else None
 
 
+def _is_vulnerability(group: AlertGroup) -> bool:
+    return group["rule_id"] in fx.VULN_RULE_SEVERITY or any(
+        f["k"] == fx.FACT_VULN for f in group.get("facts", [])
+    )
+
+
+def _left_out_vulnerabilities(scope: Scope, evidence: Evidence) -> set[str] | None:
+    """The severities of the vulnerabilities the rating may be about although the finding
+    leaves their rule out, or None if that is unknown.
+
+    Those of the same agents that no other finding reports, and all of an agent that is
+    named but has no alert under the named rules.
+    """
+    if _left_out_alert(scope, evidence, same=_is_vulnerability):
+        return None
+    known = {a for g in scope.groups for a in _known_agents(g)[0]}
+    elsewhere = set(scope.finding.affected_agents) - known
+    explained: set[str] = set()
+    severities: set[str] = set()
+    for left in _left_out(scope, evidence):
+        group = left.group
+        if not _is_vulnerability(group):
+            continue
+        explained |= left.agents
+        agents: set[str | None] = set(left.agents)
+        agents |= {None} if left.hidden else set()
+        for agent in agents:
+            own = [f for f in group.get("facts", []) if agent is None or f.get("agent") == agent]
+            found = _group_vuln_severities({**group, "facts": own})
+            if found is None:
+                return None
+            if not found:
+                continue  # all solved
+            highest = cast(Severity, min(found, key=rank))
+            if agent in elsewhere or not _reported(evidence, group, agent, highest):
+                severities.add(highest)
+    return severities if elsewhere <= explained else None
+
+
 def check_vulnerability(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     """Cap at the severity the alerts carry; a CVE marked `Solved` is info; flag feed lag."""
-    if not scope.groups or not all(
-        fx.VULN_RULE_SEVERITY.get(g["rule_id"])
-        or any(f["k"] == fx.FACT_VULN for f in g.get("facts", []))
-        for g in scope.groups
-    ):
+    if not scope.groups or not all(_is_vulnerability(g) for g in scope.groups):
         return []
+    left_out = _left_out_vulnerabilities(scope, evidence)
     facts = scope.facts(fx.FACT_VULN)
     active = [f for f in facts if f.get("status", "").lower() != fx.VULN_STATUS_SOLVED]
     complete = (
         bool(facts)
+        and left_out == set()
         and not scope.truncated
         and scope.every_agent_has_facts
         and all(any(f["k"] == fx.FACT_VULN for f in g.get("facts", [])) for g in scope.groups)
@@ -312,8 +469,8 @@ def check_vulnerability(scope: Scope, evidence: Evidence) -> list[Adjustment]:
             )
         ]
 
-    levels: set[str] = set()
-    known = True
+    levels: set[str] = left_out or set()
+    known = left_out is not None
     for group in scope.groups:
         found = _group_vuln_severities(group)
         if found is None:
@@ -425,16 +582,7 @@ def _suspicious_elsewhere(scope: Scope, evidence: Evidence, agents: set[str]) ->
     with an indicator, or one in a system directory without package activity."""
     covered = {id(g) for g in scope.groups}
     return any(
-        f["k"] == fx.FACT_FIM
-        and "content" not in f
-        and f.get("agent", "") in agents
-        and (
-            "ind" in f
-            or (
-                fx.is_system_binary_path(f["path"])
-                and not evidence.has_package_activity(f.get("agent", ""))
-            )
-        )
+        f.get("agent", "") in agents and _is_suspicious(f, evidence)
         for g in evidence.groups
         if id(g) not in covered
         for f in g.get("facts", [])
@@ -492,8 +640,7 @@ def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bo
     for group in evidence.groups:
         if id(group) in covered or group["max_level"] < SUSPICIOUS_LEVEL:
             continue
-        kinds = {f["k"] for f in group.get("facts", [])}
-        if kinds and kinds <= {fx.FACT_FIM, fx.FACT_PKG, fx.FACT_VULN}:
+        if _only_observations(group):
             continue
         if _may_hold(group, agents):
             return True
@@ -639,9 +786,17 @@ def is_login_success(group: AlertGroup) -> bool:
     )
 
 
+def _is_harmless_login_alert(group: AlertGroup) -> bool:
+    return is_failed_login(group) or is_block_record(group)
+
+
 def check_block_record(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     """A "blocked <ip>" line says the source was stopped: low, not a successful attack."""
     if not scope.groups or not all(is_block_record(g) for g in scope.groups):
+        return []
+    if _names_other_agents(scope) or _left_out_alert(
+        scope, evidence, same=is_block_record, files=True
+    ):
         return []
     return [
         Adjustment(
@@ -668,6 +823,10 @@ def check_failed_logins(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     for group in evidence.groups:
         if is_login_success(group) and (scope.unnamed_agents or _may_hold(group, scope.agents)):
             return []
+    if _names_other_agents(scope) or _left_out_alert(
+        scope, evidence, same=_is_harmless_login_alert, files=True
+    ):
+        return []
     return [
         Adjustment(
             "failed-logins",
@@ -804,7 +963,7 @@ def calibrate(
     `history` supplies the package activity of the last day (None: the batch alone).
     Returns `result` itself when nothing changed.
     """
-    evidence = Evidence(groups, history, batch_id)
+    evidence = Evidence(groups, history, batch_id, result.findings)
     findings: list[NewFinding] = []
     touched = False
     for finding in result.findings:
