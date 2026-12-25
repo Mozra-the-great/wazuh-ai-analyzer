@@ -22,6 +22,8 @@ collects what is merged but not released yet, so the next release notes can be w
   when a finding leaves out the rule of a more severe alert of the same agent, or names an agent
   that has no alert under its rules. Before, such a finding could be lowered to `medium`, `low` or
   `info`. One finding per rule is rated as before (#175, see `docs/calibration.md`).
+- When a finding keeps its rating only because of an agent or a rule it does not name, its
+  description says which one, with the file, CVE or package (#174).
 - The line below the product name on the login page and in the dashboard header is gone; the
   heading stands alone. The demo data of the UI tests uses neutral names.
 - The dashboard is built with kern 0.19.0 (was 0.14.0). No visible change; the hash of the

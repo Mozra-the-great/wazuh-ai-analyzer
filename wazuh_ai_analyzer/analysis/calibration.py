@@ -40,6 +40,7 @@ from typing import Final, Protocol, cast
 
 from ..ingest import facts as fx
 from ..ingest.sanitize import (
+    FIELD_MAX,
     SUMMARY_MAX,
     TEXT_MAX,
     TITLE_MAX,
@@ -138,6 +139,14 @@ class Evidence:
         self._history = history
         self._batch_id = batch_id
         self._package_facts: list[AlertFact] | None = None
+        self._package_agents: set[str] | None = None
+
+    def with_groups(self, groups: Sequence[AlertGroup]) -> Evidence:
+        """The same package facts and findings next to other groups."""
+        other = Evidence(groups, None, self._batch_id, self.findings)
+        other._package_facts = self.package_facts()
+        other._package_agents = self._package_agents
+        return other
 
     def package_facts(self) -> list[AlertFact]:
         if self._package_facts is None:
@@ -172,7 +181,9 @@ class Evidence:
         return groups
 
     def has_package_activity(self, agent: str) -> bool:
-        return any(f.get("agent") == agent for f in self.package_facts())
+        if self._package_agents is None:
+            self._package_agents = {f.get("agent", "") for f in self.package_facts()}
+        return agent in self._package_agents
 
     def finished_after(self, agent: str, package: str, stamp: str) -> bool:
         """A final dpkg state of `package` on `agent` at or after `stamp`."""
@@ -857,6 +868,186 @@ CHECKS: Final[tuple[Callable[[Scope, Evidence], list[Adjustment]], ...]] = (
 )
 
 
+# ── #174: what kept the rating ───────────────────────────────────────────────
+KEPT_NOTE: Final = "Die Einstufung wurde nicht weiter gesenkt"
+KEPT_AGENT_MAX: Final = 80
+KEPT_DETAIL_MAX: Final = 120
+KEPT_SEARCH_MAX: Final = 300  # how many agents and facts are tried per finding
+# Characters that could end the quotation or be read as markup by whoever shows the text.
+_NOT_QUOTED: Final = str.maketrans("", "", '„“”"`<>')
+_FACT_LABEL: Final = {
+    fx.FACT_FIM: ("Datei", "path"),
+    fx.FACT_VULN: ("Schwachstelle", "cve"),
+    fx.FACT_PKG: ("Paket", "pkg"),
+}
+
+
+def _quoted(value: object, limit: int) -> str:
+    """Text of an alert inside a sentence of ours: cleaned, short and in quotation marks."""
+    text = clean_text(value, FIELD_MAX).translate(_NOT_QUOTED)
+    return f"„{text if len(text) <= limit else text[: limit - 1] + '…'}“"
+
+
+def _part_of(group: AlertGroup, agents: set[str]) -> AlertGroup:
+    """`group` as if it only had alerts of `agents`, and all of them were visible."""
+    part = AlertGroup(
+        rule_id=group["rule_id"],
+        description=group["description"],
+        count=group["count"],
+        max_level=group["max_level"],
+        agents=[a for a in group["agents"] if a in agents],
+        locations=group["locations"],
+        samples=[],
+    )
+    facts = [f for f in group.get("facts", []) if f.get("agent", "") in agents]
+    if facts:
+        part["facts"] = facts
+    return part
+
+
+def _parts_of(groups: Sequence[AlertGroup], agents: set[str]) -> list[AlertGroup]:
+    parts = [_part_of(g, agents) for g in groups]
+    return [g for g in parts if g["agents"] or "facts" in g]
+
+
+def _is_one_kind(finding: NewFinding, groups: list[AlertGroup]) -> bool:
+    """One of the checks is meant for these groups. No check applies to a finding that mixes, for
+    example, file changes and vulnerabilities, whichever agents it names."""
+    scope = Scope(finding, groups)
+    return (
+        scope.only_kind(fx.FACT_FIM)
+        or scope.only_kind(fx.FACT_PKG)
+        or all(_is_vulnerability(g) for g in groups)
+        or all(is_block_record(g) for g in groups)
+        or all(is_failed_login(g) and not is_block_record(g) for g in groups)
+    )
+
+
+def _is_solved(part: AlertGroup) -> bool:
+    """Nothing but solved vulnerabilities: never a reason to keep a rating."""
+    facts = part.get("facts", [])
+    return bool(facts) and all(
+        f["k"] == fx.FACT_VULN and f.get("status", "").lower() == fx.VULN_STATUS_SOLVED
+        for f in facts
+    )
+
+
+def _severity_with(
+    finding: NewFinding, groups: Sequence[AlertGroup], evidence: Evidence
+) -> Severity:
+    """The rating of `finding` if the batch had only `groups`."""
+    scope = _scope(finding, groups)
+    seen = evidence.with_groups(groups)
+    severity: Severity = finding.severity
+    for adjustment in (a for check in CHECKS for a in check(scope, seen)):
+        if adjustment.cap is not None:
+            severity = lowered(severity, adjustment.cap)
+    return severity
+
+
+def explain_kept(
+    finding: NewFinding, evidence: Evidence, adjustments: Sequence[Adjustment]
+) -> list[Adjustment]:
+    """A note when only something the finding does not name keeps its rating up (#174).
+
+    The checks are asked again for the named agents and rules alone. If the rating were lower
+    then, they are asked once more with one unnamed agent or rule after the other, until one of
+    them brings the rating back up. The severity itself never changes here.
+    """
+    named = set(finding.affected_agents)
+    severity: Severity = finding.severity
+    for adjustment in adjustments:
+        if adjustment.cap is not None:
+            severity = lowered(severity, adjustment.cap)
+    rules = set(finding.rule_ids)
+    covered = [g for g in evidence.groups if g["rule_id"] in rules]
+    if not _is_one_kind(finding, covered):
+        return []
+    alone = _severity_with(finding, _parts_of(covered, named), evidence)
+    if rank(alone) <= rank(severity):
+        return []
+
+    def keeps(agent: str, extra: AlertGroup) -> bool:
+        if extra["rule_id"] in rules:
+            groups = [g for g in covered if g["rule_id"] != extra["rule_id"]]
+            same = [g for g in covered if g["rule_id"] == extra["rule_id"]]
+            parts = [*_parts_of(groups, named), *(_joined(_part_of(g, named), extra) for g in same)]
+        else:
+            # What the agent has under the named rules did not keep the rating by itself.
+            parts = [*_parts_of(covered, named | {agent}), extra]
+        return rank(_severity_with(finding, parts, evidence)) <= rank(severity)
+
+    tried = 0
+
+    def reasons() -> Iterator[tuple[str, AlertGroup, AlertFact | None]]:
+        """Every agent with a rule, and a fact if one is enough, that keeps the rating."""
+        nonlocal tried
+        for group in sorted(evidence.groups, key=lambda g: g["rule_id"] not in rules):
+            others = _known_agents(group)[0]
+            for agent in sorted(others - named if group["rule_id"] in rules else others):
+                tried += 1
+                if tried > KEPT_SEARCH_MAX:
+                    return
+                part = _part_of(group, {agent})
+                if _is_solved(part) or not keeps(agent, part):
+                    continue
+                single = False
+                for fact in part.get("facts", []):
+                    if _is_solved({**part, "facts": [fact]}):
+                        continue
+                    tried += 1
+                    if tried > KEPT_SEARCH_MAX:
+                        break
+                    if keeps(agent, {**part, "facts": [fact]}):
+                        single = True
+                        yield agent, group, fact
+                if not single:
+                    yield agent, group, None
+
+    found = reasons()
+    first = next(found, None)
+    if first is not None:
+        agent, group, fact = first
+        what = ""
+        if fact is not None:
+            label, key = _FACT_LABEL[fact["k"]]
+            value = cast(dict[str, object], fact).get(key, "")
+            what = f", {label} {_quoted(value, KEPT_DETAIL_MAX)}" if value else ""
+        others = "unter anderem " if next(found, None) is not None else ""
+        return [
+            Adjustment(
+                "kept-by-unnamed",
+                f"{KEPT_NOTE}, weil {others}ein Alert dagegen spricht, den das Finding nicht nennt:"
+                f" Agent {_quoted(agent, KEPT_AGENT_MAX)}, Regel"
+                f" {_quoted(group['rule_id'], KEPT_AGENT_MAX)}{what}.",
+            )
+        ]
+    cut = covered
+    if not any(g.get("agents_more", 0) or g.get("facts_more", 0) for g in cut):
+        cut = evidence.groups
+    agents_more = sum(g.get("agents_more", 0) for g in cut)
+    facts_more = sum(g.get("facts_more", 0) for g in cut)
+    if tried > KEPT_SEARCH_MAX or not (agents_more or facts_more):
+        return [Adjustment("kept-unknown", f"{KEPT_NOTE}; der Grund dafür wurde nicht ermittelt.")]
+    return [
+        Adjustment(
+            "kept-by-hidden",
+            f"{KEPT_NOTE}, weil die Alert-Gruppen nicht vollständig"
+            f" sichtbar sind: nicht genannte Agents: {agents_more}, nicht gezeigte Einzelangaben"
+            f" (Dateien, Pakete, Schwachstellen): {facts_more}.",
+        )
+    ]
+
+
+def _joined(group: AlertGroup, extra: AlertGroup) -> AlertGroup:
+    """`group` with the agents and facts of `extra`, another part of the same group."""
+    joined: AlertGroup = {**group, "agents": [*group["agents"], *extra["agents"]]}
+    facts = [*group.get("facts", []), *extra.get("facts", [])]
+    if facts:
+        joined["facts"] = facts
+    return joined
+
+
 # ── applying ─────────────────────────────────────────────────────────────────
 def apply_adjustments(finding: NewFinding, adjustments: Sequence[Adjustment]) -> NewFinding:
     """`finding` with the lowest cap applied, the reasons in the description, the first
@@ -979,6 +1170,11 @@ def calibrate(
     for finding in result.findings:
         scope = _scope(finding, groups)
         adjustments = [a for check in CHECKS for a in check(scope, evidence)]
+        try:
+            adjustments += explain_kept(finding, evidence, adjustments)
+        except Exception:
+            # Only a sentence is missing then; the ratings of the batch must not depend on it.
+            log.warning("Calibration: no reason found for %r", finding.title, exc_info=True)
         updated = apply_adjustments(finding, adjustments)
         if updated is not finding:
             touched = True
