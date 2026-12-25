@@ -20,7 +20,10 @@ Rules that hold for every check:
 * A finding is judged by **all** facts of its groups, also those of agents it does not name.
   `affected_agents` cannot rule an agent out: a language model may leave one out, and a group
   names at most 20 (`agents_more` counts the others, only when there are any). A change on such
-  an agent keeps the rating unless the same check would lower it as well.
+  an agent keeps the rating unless the same check would lower it as well. The other way round,
+  facts of other agents are no evidence for a named one: when one of the named agents has no
+  fact in these groups, the facts lower nothing (the severity of a vulnerability rule still
+  caps the finding).
 * A failing check never fails the batch; the pipeline keeps the backend's result and
   logs the error. Every change is logged at INFO (`Calibration: ... (tag)`).
 * After a downgrade `overall_risk` may not stay above the most severe finding left, and
@@ -47,7 +50,8 @@ kept first, also while the alerts are being grouped: file changes with an indica
 most severe CVEs, unfinished package states. An indicator or a critical CVE can
 therefore never be pushed out by ordinary facts that came earlier. Among equally important
 facts every agent gets one before any agent gets a second, so an update of up to 60 agents
-stays visible for each of them. `facts_more` counts
+stays visible for each of them. With `BATCH_MAX` far above its default of 25, an ordinary
+update of more than 60 agents in one batch keeps its rating, also `critical`. `facts_more` counts
 what was left out and the file-integrity alerts without a path, and a group with `facts_more` is treated as incomplete where the
 missing part matters: no CVE severity from the facts (the rule decides), no `info` for a
 package list, no "no package activity" cap for file changes.

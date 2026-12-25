@@ -208,8 +208,14 @@ class Scope:
 
         `affected_agents` cannot tell that an agent is not affected: a language model may
         leave one out, and a group names at most `AGENTS_MAX`.
+
+        Empty when a named agent has no fact: the finding is then about something these
+        groups do not show, and the facts of other agents say nothing about it.
         """
-        return [f for g in self.groups for f in g.get("facts", []) if f["k"] == kind]
+        found = [f for g in self.groups for f in g.get("facts", []) if f["k"] == kind]
+        if not set(self.finding.affected_agents) <= {f.get("agent", "") for f in found}:
+            return []
+        return found
 
     @property
     def agents(self) -> set[str]:
@@ -503,8 +509,7 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     if not scope.only_kind(fx.FACT_FIM):
         return []
     facts = scope.facts(fx.FACT_FIM)
-    # A named agent without a fact here may be affected under a rule the finding leaves out.
-    agents = {f.get("agent", "") for f in facts} | scope.agents
+    agents = {f.get("agent", "") for f in facts}
     trusted = _unchanged_is_trusted(scope, evidence, agents)
     unchanged = [trusted and "content" in f for f in facts]
     if not facts or any("ind" in f and not u for f, u in zip(facts, unchanged, strict=True)):

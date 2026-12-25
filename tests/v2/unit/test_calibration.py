@@ -1570,6 +1570,42 @@ def test_a_named_agent_without_a_change_under_the_named_rules_counts_as_well() -
         assert severity_of([fim_alert(APP), other], ["550"], llm=True) == "high"
 
 
+@pytest.mark.parametrize(
+    ("alerts", "rule", "lowered_to"),
+    [
+        (
+            [
+                vuln_alert("CVE-2025-1", "High", rule="23505", status="Solved"),
+                vuln_alert("CVE-2025-2", "Critical", rule="23506", agent=OTHER),
+            ],
+            "23505",
+            "info",
+        ),
+        (
+            [
+                dpkg_alert("half-configured"),
+                dpkg_alert("installed"),
+                dpkg_alert("half-configured", agent=OTHER, rule="100300"),
+            ],
+            "2904",
+            "info",
+        ),
+        ([fim_alert(APP), fim_alert(APP, agent=OTHER, rule="100200")], "550", "high"),
+    ],
+)
+def test_facts_of_other_agents_are_no_evidence_for_a_named_one(
+    alerts: list[dict[str, Any]], rule: str, lowered_to: str
+) -> None:
+    for llm in (False, True):
+        assert severity_of(alerts, [rule], llm=llm) == lowered_to
+        # the finding is about host-b, but names the rule of host-a
+        assert severity_of(alerts, [rule], agents=(OTHER,), llm=llm) == "critical"
+        # one named agent with facts does not stand for the other
+        assert severity_of(alerts, [rule], agents=(AGENT, OTHER), llm=llm) == "critical"
+    # without a named agent the facts of the rule decide
+    assert severity_of(alerts, [rule], agents=()) == lowered_to
+
+
 def test_a_cut_off_list_of_a_left_out_rule_keeps_the_rating_of_a_language_model() -> None:
     def added(directory: str, agent: str = AGENT) -> list[dict[str, Any]]:
         return [
