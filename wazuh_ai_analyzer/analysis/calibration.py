@@ -40,7 +40,6 @@ from typing import Final, Protocol, cast
 
 from ..ingest import facts as fx
 from ..ingest.sanitize import (
-    AGENTS_MAX,
     SUMMARY_MAX,
     TEXT_MAX,
     TITLE_MAX,
@@ -205,13 +204,31 @@ class Scope:
     groups: list[AlertGroup]
 
     def facts(self, kind: str) -> list[AlertFact]:
-        agents = set(self.finding.affected_agents)
-        return [
-            f
+        """Every fact of the covered groups, also of agents the finding does not name (#172).
+
+        `affected_agents` cannot tell that an agent is not affected: a language model may
+        leave one out, and a group names at most `AGENTS_MAX`.
+        """
+        return [f for g in self.groups for f in g.get("facts", []) if f["k"] == kind]
+
+    @property
+    def agents(self) -> set[str]:
+        """The agents the finding or one of its groups names (see `unnamed_agents`)."""
+        return set(self.finding.affected_agents) | {a for g in self.groups for a in g["agents"]}
+
+    @property
+    def unnamed_agents(self) -> bool:
+        """A covered group has more agents than it names."""
+        return any(g.get("agents_more", 0) > 0 for g in self.groups)
+
+    @property
+    def every_agent_has_facts(self) -> bool:
+        """No agent of the covered groups, named or not, is missing in their facts."""
+        return all(
+            len({f.get("agent", "") for f in g.get("facts", [])})
+            >= len(g["agents"]) + g.get("agents_more", 0)
             for g in self.groups
-            for f in g.get("facts", [])
-            if f["k"] == kind and (not agents or f.get("agent") in agents)
-        ]
+        )
 
     def only_kind(self, kind: str) -> bool:
         """Every covered group has facts, and all of them are of `kind`."""
@@ -222,6 +239,11 @@ class Scope:
     @property
     def truncated(self) -> bool:
         return any(g.get("facts_more", 0) > 0 for g in self.groups)
+
+
+def _may_hold(group: AlertGroup, agents: set[str]) -> bool:
+    """One of `agents` is in `group`, or could be among those the group does not name."""
+    return group.get("agents_more", 0) > 0 or bool(agents & set(group["agents"]))
 
 
 def _scope(finding: NewFinding, groups: Sequence[AlertGroup]) -> Scope:
@@ -269,6 +291,7 @@ def check_vulnerability(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     complete = (
         bool(facts)
         and not scope.truncated
+        and scope.every_agent_has_facts
         and all(any(f["k"] == fx.FACT_VULN for f in g.get("facts", [])) for g in scope.groups)
     )
     adjustments: list[Adjustment] = []
@@ -355,7 +378,7 @@ def check_transient_package_state(scope: Scope, evidence: Evidence) -> list[Adju
         for f in facts
         if not evidence.finished_after(f.get("agent", ""), f.get("pkg", ""), f.get("ts", ""))
     ]
-    if not unresolved and not scope.truncated:
+    if not unresolved and not scope.truncated and scope.every_agent_has_facts:
         return [
             Adjustment(
                 "pkg-transient-resolved",
@@ -391,48 +414,70 @@ FIM_UNCHANGED_FIRST_STEP: Final = (
 )
 
 
-def _unchanged_is_trusted(scope: Scope, evidence: Evidence, facts: Sequence[AlertFact]) -> bool:
-    """Whether "content unchanged" may count for a finding about `facts`.
-
-    Only when nothing else in the batch could be the reason for the rating:
-
-    * every other file change of the finding's groups is among `facts`, where it is judged.
-      One of an agent the finding does not name is not (the list of agents can be wrong, and
-      a group names at most `AGENTS_MAX`), and a replaced system program has no indicator;
-    * the same agents have no suspicious file change under any rule: one with an indicator, or
-      one in a system directory without package activity. The finding may name only one of the
-      rules it is about;
-    * no list of file changes that may hold these agents was cut off (the finding's own groups
-      included).
-    """
-    judged = {id(f) for f in facts}
-    if any("content" not in f and id(f) not in judged for g in scope.groups for f in g["facts"]):
-        return False
-    agents = {f.get("agent", "") for f in facts}
-    for group in evidence.groups:
-        changes = [f for f in group.get("facts", []) if f["k"] == fx.FACT_FIM]
-        if any(
-            "content" not in f
-            and id(f) not in judged
-            and f.get("agent", "") in agents
-            and (
-                "ind" in f
-                or (
-                    fx.is_system_binary_path(f["path"])
-                    and not evidence.has_package_activity(f.get("agent", ""))
-                )
+def _suspicious_elsewhere(scope: Scope, evidence: Evidence, agents: set[str]) -> bool:
+    """Whether a rule the finding does not name has a suspicious file change of `agents`: one
+    with an indicator, or one in a system directory without package activity."""
+    covered = {id(g) for g in scope.groups}
+    return any(
+        f["k"] == fx.FACT_FIM
+        and "content" not in f
+        and f.get("agent", "") in agents
+        and (
+            "ind" in f
+            or (
+                fx.is_system_binary_path(f["path"])
+                and not evidence.has_package_activity(f.get("agent", ""))
             )
-            for f in changes
-        ):
-            return False
-        named = set(group["agents"])
-        if (
-            changes
-            and group.get("facts_more", 0) > 0
-            and (agents & named or len(named) >= AGENTS_MAX)
-        ):
-            return False
-    return True
+        )
+        for g in evidence.groups
+        if id(g) not in covered
+        for f in g.get("facts", [])
+    )
+
+
+def _cut_off_elsewhere(scope: Scope, evidence: Evidence, agents: set[str]) -> list[AlertGroup]:
+    """The incomplete lists of file changes of other rules that may hold one of `agents`."""
+    covered = {id(g) for g in scope.groups}
+    return [
+        g
+        for g in evidence.groups
+        if id(g) not in covered
+        and g.get("facts_more", 0) > 0
+        and any(f["k"] == fx.FACT_FIM for f in g.get("facts", []))
+        and _may_hold(g, agents)
+    ]
+
+
+def _left_out_rule(scope: Scope, evidence: Evidence, agents: set[str]) -> bool:
+    """Whether the rating may be about a file change under a rule the finding does not name.
+
+    Only a language model can leave a rule out; in decision mode a finding is one group.
+    """
+    if scope.finding.decision is not None:
+        return False
+    if _suspicious_elsewhere(scope, evidence, agents):
+        return True
+    explained = all(evidence.has_package_activity(a) for a in agents)
+    # Indicators are kept first: only a list full of them can have lost another one.
+    return any(
+        not explained or all("ind" in f for f in g["facts"])
+        for g in _cut_off_elsewhere(scope, evidence, agents)
+    )
+
+
+def _unchanged_is_trusted(scope: Scope, evidence: Evidence, agents: set[str]) -> bool:
+    """Whether "content unchanged" may count for a finding about file changes of `agents`.
+
+    Only when nothing else in the batch could be the reason for the rating. The other file
+    changes of the finding's own groups are judged next to the unchanged ones; besides that,
+    the agents have no suspicious file change under any other rule, and no list of file
+    changes that may hold these agents was cut off.
+    """
+    return (
+        not scope.truncated
+        and not _suspicious_elsewhere(scope, evidence, agents)
+        and not _cut_off_elsewhere(scope, evidence, agents)
+    )
 
 
 def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bool:
@@ -444,7 +489,7 @@ def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bo
         kinds = {f["k"] for f in group.get("facts", [])}
         if kinds and kinds <= {fx.FACT_FIM, fx.FACT_PKG, fx.FACT_VULN}:
             continue
-        if not agents or agents & set(group["agents"]):
+        if _may_hold(group, agents):
             return True
     return False
 
@@ -452,21 +497,21 @@ def _other_high_alerts(evidence: Evidence, scope: Scope, agents: set[str]) -> bo
 def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     """Scheduled changes after package activity are medium at most, and never rise by more
     than one step above the rule level without an indicator of tampering. A file whose content
-    is proven to be unchanged (#170) stays at the rule level, also on a sensitive path."""
+    is proven to be unchanged (#170) stays at the rule level, also on a sensitive path.
+
+    All changes of the finding's groups are judged, also those of agents it does not name."""
     if not scope.only_kind(fx.FACT_FIM):
         return []
     facts = scope.facts(fx.FACT_FIM)
-    trusted = _unchanged_is_trusted(scope, evidence, facts)
+    # A named agent without a fact here may be affected under a rule the finding leaves out.
+    agents = {f.get("agent", "") for f in facts} | scope.agents
+    trusted = _unchanged_is_trusted(scope, evidence, agents)
     unchanged = [trusted and "content" in f for f in facts]
     if not facts or any("ind" in f and not u for f, u in zip(facts, unchanged, strict=True)):
         return []
-    agents = {f.get("agent", "") for f in facts}
-    if scope.truncated:
-        # The facts that were cut off may belong to other agents of the finding.
-        agents |= set(scope.finding.affected_agents) or {
-            a for g in scope.groups for a in g["agents"]
-        }
-    if _other_high_alerts(evidence, scope, agents):
+    if not scope.every_agent_has_facts:
+        return []  # an agent of which nothing but the alert is known
+    if _other_high_alerts(evidence, scope, agents) or _left_out_rule(scope, evidence, agents):
         return []
     if scope.truncated and not all(evidence.has_package_activity(a) for a in agents):
         return []
@@ -608,15 +653,15 @@ def check_failed_logins(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     """Failed logins alone are background noise at internet-facing hosts: medium at most.
 
     The cap is off when a successful login of the same agent is in the batch (the
-    alerts then may describe a burst of failures that ended in access).
+    alerts then may describe a burst of failures that ended in access). An agent of the
+    rules that the finding or the group does not name counts as well.
     """
     if not scope.groups or not all(
         is_failed_login(g) and not is_block_record(g) for g in scope.groups
     ):
         return []
-    agents = set(scope.finding.affected_agents) or {a for g in scope.groups for a in g["agents"]}
     for group in evidence.groups:
-        if is_login_success(group) and (not agents or agents & set(group["agents"])):
+        if is_login_success(group) and (scope.unnamed_agents or _may_hold(group, scope.agents)):
             return []
     return [
         Adjustment(
