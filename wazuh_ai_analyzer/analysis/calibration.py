@@ -431,26 +431,16 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
     if scope.truncated and not all(evidence.has_package_activity(a) for a in agents):
         return []
     rule_level = severity_for_level(max(g["max_level"] for g in scope.groups))
-    if all(unchanged):
-        return [
-            Adjustment(
-                "fim-content-unchanged",
-                "Der Inhalt der gemeldeten Dateien ist laut Prüfsumme unverändert, nur"
-                " Änderungszeit oder Inode sind neu. Das passt zu einem Programm, das seine Datei"
-                " mit gleichem Inhalt neu schreibt. Nicht erkennbar ist eine Änderung, die vor der"
-                " Prüfung wieder zurückgenommen wurde. Die Einstufung bleibt höchstens beim"
-                f" Wazuh-Level der Regel (hier „{rule_level}“).",
-                cap=rule_level,
-                first_step=FIM_UNCHANGED_FIRST_STEP,
-            )
-        ]
     anchor = one_step_above(rule_level)
     caps: list[Severity] = []
     explained = False
     for fact, same in zip(facts, unchanged, strict=True):
+        packages = evidence.has_package_activity(fact.get("agent", ""))
         if same:
-            caps.append(rule_level)
-        elif evidence.has_package_activity(fact.get("agent", "")):
+            # Never rated above a real change in the same place: package activity still counts.
+            by_package = packages and "ind" not in fact
+            caps.append(less_severe(rule_level, "medium") if by_package else rule_level)
+        elif packages:
             caps.append("medium")
             explained = True
         elif (
@@ -463,6 +453,19 @@ def check_file_integrity(scope: Scope, evidence: Evidence) -> list[Adjustment]:
             # A change in a system directory without any package activity stays as rated.
             return []
     cap = min(caps, key=rank)  # the least restrictive one: the most severe cap
+    if all(unchanged):
+        return [
+            Adjustment(
+                "fim-content-unchanged",
+                "Der Inhalt der gemeldeten Dateien ist laut Prüfsumme unverändert, nur"
+                " Änderungszeit oder Inode sind neu. Das passt zu einem Programm, das seine Datei"
+                " mit gleichem Inhalt neu schreibt. Nicht erkennbar ist eine Änderung, die vor der"
+                " Prüfung wieder zurückgenommen wurde. Die Einstufung bleibt höchstens beim"
+                f" Wazuh-Level der Regel (hier „{cap}“).",
+                cap=cap,
+                first_step=FIM_UNCHANGED_FIRST_STEP,
+            )
+        ]
     if explained:
         return [
             Adjustment(

@@ -1236,9 +1236,23 @@ def test_an_unchanged_sensitive_file_does_not_decide_for_the_others() -> None:
     # like the ordinary change alone: one step above the rule level
     assert rate(ordinary, agents=(OTHER,)) == "high"
     assert rate(unchanged_alert(), ordinary, agents=(AGENT, OTHER)) == "high"
+    out = run([unchanged_alert(), ordinary], finding("critical", ["550"], agents=(AGENT, OTHER)))
+    assert "unverändert" not in out.findings[0].description  # not true for all of them
 
 
-def test_an_unchanged_file_never_pulls_the_cap_below_the_rule_level() -> None:
+@pytest.mark.parametrize(("level", "severity"), [(5, "low"), (7, "medium"), (12, "medium")])
+def test_package_activity_still_counts_for_an_unchanged_file(level: int, severity: str) -> None:
+    installed = dpkg_alert("installed", "libfoo")
+    alert = unchanged_alert("/usr/lib/libfoo.so")
+    alert["rule"]["level"] = level
+    assert rate(alert, installed) == severity
+    # not on a sensitive path: package activity never explained a change there
+    alert = unchanged_alert()
+    alert["rule"]["level"] = 12
+    assert rate(alert, installed) == "high"
+
+
+def test_an_unchanged_sensitive_file_never_pulls_the_cap_below_the_rule_level() -> None:
     alerts = [unchanged_alert(), *PASSWD_PACKAGE, dpkg_alert("installed", "passwd")]
     alerts = [{**a, "rule": {**a["rule"], "level": 12}} for a in alerts]
     assert rate(*alerts) == "high"

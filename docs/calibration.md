@@ -49,7 +49,8 @@ package list, no "no package activity" cap for file changes.
 ## File integrity (#118)
 
 Applies to a finding whose rules are all syscheck rules with facts. Nothing happens if
-any file change has an **indicator**: a sensitive path (`authorized_keys`, `sudoers`,
+any file change has an **indicator** (except a path indicator on a file whose content is
+proven to be unchanged, see below): a sensitive path (`authorized_keys`, `sudoers`,
 `/etc/ssh`, PAM, `passwd`/`shadow`, cron, systemd units, ...), a path no package installs
 to (`/tmp`, `/home`, `/usr/local`, `/opt`, Windows paths), a change of owner, permissions
 or attributes, a changed hash without a changed size or mtime, or a modification without
@@ -71,6 +72,7 @@ A program that rewrites its own file with the same content gives an alert in whi
 `mtime` and `inode` differ. When the alert **proves** that, the path is no reason to keep
 the rating: such a change is capped at the severity of the rule level (level 7 = `medium`),
 also on a sensitive path, outside the package directories and without package activity.
+Where the package rule above applies as well, the lower cap counts.
 
 The proof needs all of these; anything missing, malformed or contradictory means "not
 proven", and the rules above apply unchanged:
@@ -84,7 +86,7 @@ proven", and the rules above apply unchanged:
 * a `..._before` value for each named attribute and for no other one, and no content `diff`.
 
 In a group with other changes, unchanged files do not count as an indicator, and the
-others are rated as if they were alone, but the cap is never below the rule level. The
+others are rated as if they were alone; the most severe cap of all files counts. The
 property is ignored when the group is cut off, or when any file in it has an indicator and
 is not proven to be unchanged, also on an agent the finding does not name.
 
